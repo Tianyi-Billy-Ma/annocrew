@@ -1,0 +1,40 @@
+{% extends "annocrew/base.html" %}
+{% block title %}{{ project.title }} · annocrew{% endblock %}
+{% block content %}
+<h1>{{ project.title }} <span class="muted">· assign &amp; progress</span></h1>
+<p><a href="/projects/{{ project.id }}/data">Open in Label Studio</a> · <a href="/annocrew/projects/{{ project.id }}/agreement/">Agreement</a></p>
+{% if message %}<div class="msg">{{ message }}</div>{% endif %}
+
+<h2>Progress</h2>
+<table>
+  <tr><th>Annotator</th><th>Assigned</th><th>Submitted</th><th>Skipped</th><th>Remaining</th></tr>
+  {% for p in progress %}
+  <tr><td>{{ p.user.email }}</td><td class="num">{{ p.assigned }}</td><td class="num">{{ p.done }}</td><td class="num">{{ p.skipped }}</td>
+      <td class="num">{{ p.remaining }}</td></tr>
+  {% empty %}<tr><td colspan="5" class="muted">No annotators yet: invite people to the organization, then they appear here.</td></tr>{% endfor %}
+</table>
+
+<form method="post">{% csrf_token %}
+<div class="box">
+  <b>Annotators</b>:
+  {% for u in annotators %}<label style="margin-right:12px"><input type="checkbox" name="annotators" value="{{ u.id }}" checked> {{ u.email }}</label>{% endfor %}
+  <p style="margin:10px 0 0">
+    <b>Evenly:</b> give every task <input type="number" name="per_task" value="2" min="1" style="width:48px"> of the checked annotators
+    <button name="action" value="distribute">Distribute</button>
+    <span class="muted">(keeps existing assignments and picks the least-loaded annotator each time)</span>
+  </p>
+  <p style="margin:10px 0 0"><b>By hand:</b> tick tasks below, then
+    <button name="action" value="assign">Assign to checked annotators</button>
+    <button name="action" value="unassign">Unassign them</button></p>
+</div>
+
+<h2>Tasks <span class="muted">({{ total_tasks }}{% if total_tasks > 500 %}, first 500 shown{% endif %})</span></h2>
+<table>
+  <tr><th></th><th>Task</th><th>Data</th><th>Assigned to</th></tr>
+  {% for r in rows %}
+  <tr><td><input type="checkbox" name="tasks" value="{{ r.task.id }}"></td><td class="num">{{ r.task.id }}</td>
+      <td>{{ r.text }}</td><td>{{ r.users|join:", "|default:"—" }}</td></tr>
+  {% endfor %}
+</table>
+</form>
+{% endblock %}

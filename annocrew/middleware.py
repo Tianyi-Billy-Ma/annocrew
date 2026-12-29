@@ -34,6 +34,8 @@ ANNOTATOR_VIEWS = {
     'data_manager.api.ProjectStateAPI': READ,
     'data_manager.api.ProjectActionsAPI': READ,
     'data_manager.api.ViewAPI': READ,
+    'ml.api.MLBackendListAPI': READ,
+    'labels_manager.api.LabelLinkAPI': READ,  # the labeling screen reads the project's label library  # the Data Manager page reads it; holds no task data
     'data_import.api.UploadedFileResponse': READ,
     'io_storages.proxy_api.TaskResolveStorageUri': READ,
     'users.api.UserWhoAmIAPI': READ,
@@ -97,6 +99,12 @@ class AnnotatorGate:
         user = _api_user(request)
         if not is_annotator(user):
             return None
+        if name == 'data_manager.api.ViewAPI' and request.method == 'POST' and getattr(view_func, 'actions', {}).get('post') == 'create':
+            # the Data Manager creates the first tab itself; tabs are shared, so only when there is none yet
+            from data_manager.models import View
+
+            project = request.GET.get('project')
+            return None if project and not View.objects.filter(project_id=project).exists() else _forbidden()
         if is_api and request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
         from tasks.models import Task
@@ -125,13 +133,15 @@ class ManagerLink:
     def __call__(self, request):
         response = self.get_response(request)
         if (
-            response.get('Content-Type', '').startswith('text/html')
+            not request.path.startswith('/annocrew/')
+            and response.get('Content-Type', '').startswith('text/html')
             and not getattr(response, 'streaming', False)
             and is_manager(request.user)
             and b'</body>' in response.content
         ):
             link = (
-                '<a href="/annocrew/" style="position:fixed;right:16px;bottom:16px;z-index:9999;'
+                # the onclick is a full page load: Label Studio's client-side router would swallow the click
+                '<a href="/annocrew/" onclick="window.location.assign(this.href); return false;" style="position:fixed;right:16px;bottom:16px;z-index:9999;'
                 'background:#1f2937;color:#fff;padding:8px 14px;border-radius:6px;font:14px sans-serif;'
                 'text-decoration:none">Team: assign &amp; agreement</a></body>'
             )

@@ -29,6 +29,8 @@ def make_user(email, org=None):
 
 def client_for(user, auth):
     client = APIClient()
+    if auth is None:
+        return client
     if auth == 'session':
         # the real login view: signed-cookie sessions need keys only it sets (as upstream's own tests do)
         client.get('/user/login/')

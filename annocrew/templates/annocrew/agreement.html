@@ -1,0 +1,50 @@
+{% extends "annocrew/base.html" %}
+{% block title %}Agreement · {{ project.title }}{% endblock %}
+{% block content %}
+<h1>{{ project.title }} <span class="muted">· inter-annotator agreement</span></h1>
+<p><a href="/annocrew/projects/{{ project.id }}/">Assign &amp; progress</a> ·
+   <a href="/annocrew/projects/{{ project.id }}/agreement.csv?iou={{ iou }}">Download CSV</a></p>
+<form class="box" method="get">IoU threshold for spans and rectangles:
+  <input name="iou" value="{{ iou }}" size="4"> <button>Recompute</button>
+  <span class="muted">Computed from each annotator's latest submitted annotation per task; skipped tasks are left out.</span></form>
+
+{% for r in reports %}
+<h2>{{ r.control }} <span class="muted">({{ r.type }})</span></h2>
+{% if not r.supported %}
+  <p class="warn">Not supported: {{ r.reason }}. No number is shown rather than a wrong one.</p>
+{% elif not r.overall %}
+  <p class="warn">{{ r.reason }}.</p>
+{% else %}
+  <table>
+    {% if r.metric == 'kappa' %}
+    <tr><th>Tasks with 2+ annotators</th><th>Percent agreement</th><th>Mean pairwise Cohen's kappa</th><th>Krippendorff's alpha (nominal)</th></tr>
+    <tr><td class="num">{{ r.overall.n_tasks }}</td>
+        <td class="num">{% if r.overall.percent is None %}—{% else %}{{ r.overall.percent|floatformat:3 }}{% endif %}</td>
+        <td class="num">{% if r.overall.kappa is None %}— <span class="muted">undefined</span>{% else %}{{ r.overall.kappa|floatformat:3 }} <span class="muted">({{ r.overall.kappa_pairs }} pairs defined)</span>{% endif %}</td>
+        <td class="num">{% if r.overall.alpha is None %}— <span class="muted">undefined</span>{% else %}{{ r.overall.alpha|floatformat:3 }}{% endif %}</td></tr>
+    {% else %}
+    <tr><th>Tasks with 2+ annotators</th><th>Pairwise F1 at IoU ≥ {{ r.overall.iou_threshold }}</th></tr>
+    <tr><td class="num">{{ r.overall.n_tasks }}</td><td class="num">{% if r.overall.f1 is None %}—{% else %}{{ r.overall.f1|floatformat:3 }}{% endif %}</td></tr>
+    {% endif %}
+  </table>
+  <table>
+    <tr><th>Annotator</th><th>Annotator</th><th>Shared tasks</th>{% if r.metric == 'kappa' %}<th>Percent</th><th>Kappa</th>{% else %}<th>F1</th>{% endif %}</tr>
+    {% for p in r.pairs %}
+    <tr><td>{{ p.a }}</td><td>{{ p.b }}</td><td class="num">{{ p.n }}</td>
+      {% if r.metric == 'kappa' %}<td class="num">{{ p.percent|floatformat:3 }}</td><td class="num">{% if p.kappa is None %}— <span class="muted">undefined</span>{% else %}{{ p.kappa|floatformat:3 }}{% endif %}</td>
+      {% else %}<td class="num">{% if p.f1 is None %}—{% else %}{{ p.f1|floatformat:3 }}{% endif %}</td>{% endif %}</tr>
+    {% endfor %}
+  </table>
+  <table>
+    <tr><th>Label</th>{% if r.metric == 'kappa' %}<th>Percent (label vs rest)</th><th>Kappa (label vs rest)</th>{% else %}<th>Regions</th><th>F1</th>{% endif %}</tr>
+    {% for l in r.labels %}
+    <tr><td>{{ l.label }}</td>
+      {% if r.metric == 'kappa' %}<td class="num">{{ l.percent|floatformat:3 }}</td><td class="num">{% if l.kappa is None %}— <span class="muted">undefined</span>{% else %}{{ l.kappa|floatformat:3 }}{% endif %}</td>
+      {% else %}<td class="num">{{ l.n }}</td><td class="num">{% if l.f1 is None %}—{% else %}{{ l.f1|floatformat:3 }}{% endif %}</td>{% endif %}</tr>
+    {% endfor %}
+  </table>
+{% endif %}
+{% empty %}
+<p class="muted">No submitted annotations yet.</p>
+{% endfor %}
+{% endblock %}

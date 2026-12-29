@@ -212,6 +212,18 @@ def test_project_settings_closed(world, b):
     assert b.get(f'/api/projects/{world.project.id}/tasks/data-column/?column=text').status_code in DENIED
 
 
+@leak
+def test_data_manager_tabs(world):
+    """Tabs are shared per project: an annotator may create the first one (the Data Manager does that
+    on first load), but not add to or change the manager's tabs."""
+    b = client_for(world.b, 'session')
+    url = f'/api/dm/views?project={world.project.id}'
+    resp = b.post(url, {'project': world.project.id, 'data': {}}, format='json')
+    assert resp.status_code == 201
+    assert b.post(url, {'project': world.project.id, 'data': {}}, format='json').status_code == 403
+    assert b.patch(f'/api/dm/views/{resp.json()["id"]}?project={world.project.id}', {'data': {}}, format='json').status_code == 403
+
+
 # --- every other API route -------------------------------------------------------------------
 
 
