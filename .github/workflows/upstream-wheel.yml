@@ -40,10 +40,11 @@ jobs:
           uv sync --frozen --no-dev
           uv run --no-sync python label_studio/manage.py collectstatic --noinput
           uv build --wheel
+          uv export --frozen --no-hashes --no-emit-project -o dist/requirements.txt
       - if: "!steps.exists.outputs.yes"
         env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           sha=${{ steps.pin.outputs.sha }}
-          gh release create "upstream-$sha" upstream/dist/*.whl -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+          gh release create "upstream-$sha" upstream/dist/*.whl upstream/dist/requirements.txt -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "Upstream Label Studio $sha (build only)" \
-            --notes "Unmodified Label Studio Community (Apache-2.0, https://github.com/HumanSignal/label-studio) built from commit $sha with its front end, for annocrew tests and installs. Not an annocrew release and not affiliated with HumanSignal."
+            --notes "Unmodified Label Studio Community (Apache-2.0, https://github.com/HumanSignal/label-studio) built from commit $sha with its front end, plus its locked requirements, for annocrew tests and installs. Not an annocrew release and not affiliated with HumanSignal."
