@@ -39,7 +39,12 @@ jobs:
         run: |
           uv sync --frozen --no-dev
           uv run --no-sync python label_studio/manage.py collectstatic --noinput
+          # upstream's uv build leaves the front end out; put it where settings look for it
+          # (site-packages/web/dist/apps/labelstudio), as the 1.23.x PyPI wheels have it
+          mkdir -p wheel_purelib/web/dist/apps && cp -r web/dist/apps/labelstudio wheel_purelib/web/dist/apps/
+          printf '\n[tool.uv.build-backend.data]\npurelib = "wheel_purelib"\n' >> pyproject.toml
           uv build --wheel
+          unzip -l dist/*.whl | grep -q 'web/dist/apps/labelstudio/main' 
           uv export --frozen --no-hashes --no-emit-project -o dist/requirements.txt
       - if: "!steps.exists.outputs.yes"
         env: {GH_TOKEN: "${{ github.token }}"}
