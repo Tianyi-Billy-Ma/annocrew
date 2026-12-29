@@ -8,6 +8,14 @@ import os
 import sys
 
 import label_studio
+from django.core.exceptions import ImproperlyConfigured
+
+# 1.23.x lacks the own-work hooks this relies on: annotation and draft lists would leak there
+if tuple(int(x) for x in label_studio.__version__.split('.')[:2]) < (1, 24) and not os.environ.get('ANNOCREW_UNSAFE_OLD_LABEL_STUDIO'):
+    raise ImproperlyConfigured(
+        f'annocrew needs Label Studio 1.24 (develop, see README); found {label_studio.__version__}, '
+        'where annotators could read each other\'s annotations and drafts.'
+    )
 
 # upstream imports its apps as top-level modules (core, tasks, ...), as label_studio/server.py does
 sys.path.insert(0, os.path.dirname(label_studio.__file__))

@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
     initial = True
 
     dependencies = [
-        ('tasks', '0066_annotation_locked_answers'),
+        ('tasks', '0001_initial'),  # oldest parent, so the migration also loads on older releases
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

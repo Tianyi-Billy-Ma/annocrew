@@ -84,7 +84,7 @@ def apply():
         if 'annotations' in ret:
             ret['annotations'] = [a for a in ret['annotations'] if _author(a) == user.id]
         if 'annotators' in ret:
-            ret['annotators'] = [a for a in ret['annotators'] if a.get('user_id') == user.id]
+            ret['annotators'] = [a for a in ret['annotators'] if (a.get('user_id') if isinstance(a, dict) else a) == user.id]
         ret['total_annotations'] = own.count(False)
         ret['cancelled_annotations'] = own.count(True)
         ret['is_labeled'] = False in own
@@ -102,7 +102,7 @@ def apply():
     def paginate_totals_own(self, queryset, request, view=None):
         result = paginate_totals(self, queryset, request, view)
         user = _user(request)
-        if is_annotator(user) and self.include_annotation_totals:
+        if is_annotator(user) and getattr(self, 'include_annotation_totals', True):  # absent before 1.24
             from tasks.models import Annotation
 
             own = Annotation.objects.filter(task__in=queryset.values('id'), completed_by=user, was_cancelled=False)

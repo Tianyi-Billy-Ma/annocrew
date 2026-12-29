@@ -30,6 +30,40 @@ jobs:
       - name: Isolation tests with annocrew off (every leak test must fail)
         run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py
 
+  readme:
+    # A fresh install that follows the README's commands, then the demo, the server and a manager login
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: {GH_TOKEN: "${{ github.token }}", LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Install as the README says
+        run: |
+          python3 -m venv .venv && . .venv/bin/activate
+          gh release download "upstream-$(cat UPSTREAM_COMMIT)" -D ls-build
+          pip install -q -r ls-build/requirements.txt ls-build/label_studio-*.whl
+          pip install -q .
+      - name: Demo, server, manager login
+        run: |
+          . .venv/bin/activate
+          annocrew demo
+          annocrew start --no-browser --port 8080 > server.log 2>&1 &
+          for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
+          c="-s -b jar -c jar"
+          curl $c -o /dev/null localhost:8080/user/login/
+          curl $c -o /dev/null -w '%{http_code}\n' -H "X-CSRFToken: $(awk '/csrftoken/{print $7}' jar)" \
+            -d email=manager@example.com -d password=annocrew-demo localhost:8080/user/login/ | grep -qx 302
+          curl $c localhost:8080/projects/ > projects.html
+          grep -q 'Team: assign' projects.html
+          js=$(grep -o 'src="/react-app/main[^"]*"' projects.html | cut -d'"' -f2)
+          curl -sf -o /dev/null "localhost:8080$js"   # the front end is in the build
+          curl $c localhost:8080/annocrew/projects/1/agreement/ | grep -q 'Krippendorff'
+      - if: failure()
+        run: tail -50 server.log
+
   develop:
     # Early warning only: current upstream develop, from source (no front end needed for API tests)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
