@@ -1,0 +1,50 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 6 * * *'  # daily, against upstream develop
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  LABEL_STUDIO_BASE_DATA_DIR: ${{ github.workspace }}/.data
+jobs:
+  pinned:
+    # Label Studio at the commit in UPSTREAM_COMMIT, installed from the wheel upstream-wheel.yml built
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.12", enable-cache: true, cache-dependency-glob: UPSTREAM_COMMIT}
+      - name: Install pinned Label Studio and annocrew
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          gh release download "upstream-$(cat UPSTREAM_COMMIT)" -R "$GITHUB_REPOSITORY" -D dl
+          uv venv && uv pip install -r dl/requirements.txt dl/*.whl -e '.[test]'
+      - name: Tests with annocrew on
+        run: uv run --no-sync pytest -p no:logging
+      - name: Isolation tests with annocrew off (every leak test must fail)
+        run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py
+
+  develop:
+    # Early warning only: current upstream develop, from source (no front end needed for API tests)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.12"}
+      - name: Install upstream develop and annocrew
+        run: |
+          mkdir upstream && curl -sL https://codeload.github.com/HumanSignal/label-studio/tar.gz/refs/heads/develop \
+            | tar -xz -C upstream --strip-components=1 --exclude='*/web' --exclude='*/docs'
+          (cd upstream && uv export --frozen --no-hashes --no-emit-project -o ../req.txt)
+          uv venv && uv pip install -r req.txt -e '.[test]' && uv pip install --no-deps ./upstream
+      - run: uv run --no-sync pytest -p no:logging
+      - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py
