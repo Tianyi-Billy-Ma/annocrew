@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{% block title %}annocrew{% endblock %}</title>
+<style>
+  body { font: 14px/1.45 system-ui, sans-serif; margin: 0; color: #1f2937; background: #f9fafb; }
+  header { background: #1f2937; color: #fff; padding: 10px 24px; display: flex; gap: 18px; align-items: center; }
+  header a { color: #fff; text-decoration: none; } header b { font-size: 16px; }
+  main { padding: 20px 24px; max-width: 1100px; }
+  h1 { font-size: 20px; margin: 0 0 12px; } h2 { font-size: 16px; margin: 24px 0 8px; }
+  table { border-collapse: collapse; background: #fff; margin-bottom: 8px; }
+  th, td { border: 1px solid #e5e7eb; padding: 5px 9px; text-align: left; vertical-align: top; }
+  th { background: #f3f4f6; font-weight: 600; } td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .box { background: #fff; border: 1px solid #e5e7eb; padding: 12px 14px; margin-bottom: 12px; }
+  .msg { background: #ecfdf5; border: 1px solid #a7f3d0; padding: 8px 12px; margin-bottom: 12px; }
+  .muted { color: #6b7280; } .warn { color: #92400e; }
+  button { padding: 4px 10px; } footer { padding: 16px 24px; color: #6b7280; font-size: 12px; }
+</style>
+</head>
+<body>
+<header><b>annocrew</b><a href="/annocrew/">Projects &amp; team</a><a href="/projects/">Back to Label Studio</a></header>
+<main>{% block content %}{% endblock %}</main>
+<footer>annocrew is an independent add-on for Label Studio Community; not affiliated with or endorsed by HumanSignal.</footer>
+</body>
+</html>

@@ -1,0 +1,10 @@
+.upstream/
+.venv/
+*.sqlite3
+__pycache__/
+*.egg-info/
+.data/
+.pytest_cache/
+ls-build/
+demo-data/
+build/

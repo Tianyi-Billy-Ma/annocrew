@@ -1,0 +1,33 @@
+[project]
+name = "annocrew"
+version = "0.1.0"
+description = "Task assignment, annotator isolation and inter-annotator agreement for Label Studio Community"
+readme = "README.md"
+license = "Apache-2.0"
+# 3.14 fails: label-studio 1.23.2 pins django-environ 0.10.0, which imports pkgutil.find_loader
+requires-python = ">=3.10,<3.14"
+# The supported release. annocrew refuses to start on another one unless
+# ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1 is set (see README).
+dependencies = ["label-studio==1.23.2"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-django>=4.9", "scikit-learn>=1.5", "krippendorff>=0.8"]
+
+[project.scripts]
+annocrew = "annocrew.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["annocrew", "annocrew.migrations", "annocrew.management", "annocrew.management.commands"]
+
+[tool.setuptools.package-data]
+annocrew = ["templates/annocrew/*.html"]
+
+[tool.ruff]
+line-length = 119
+
+[tool.ruff.format]
+quote-style = "single"

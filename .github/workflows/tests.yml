@@ -1,0 +1,114 @@
+name: tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 6 * * *'  # daily, against upstream develop
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  LABEL_STUDIO_BASE_DATA_DIR: ${{ github.workspace }}/.data
+
+jobs:
+  release:
+    # label-studio 1.23.2 from PyPI, the supported release
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.12", enable-cache: true}
+      - run: uv venv && uv pip install 'label-studio==1.23.2' -e '.[test]'
+      - name: Tests with annocrew on
+        run: uv run --no-sync pytest -p no:logging
+      - name: Isolation tests with annocrew off (every leak test must fail)
+        run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py
+
+  readme:
+    # A fresh install with the README's commands, then the demo, the server and a manager login
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: {python: ["3.10", "3.13"]}  # the lowest and highest supported (3.11, 3.12 also passed; 3.14 fails)
+    env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "${{ matrix.python }}"}
+      - name: Install as the README says
+        run: |
+          python3 -m venv .venv && . .venv/bin/activate
+          pip install -q label-studio==1.23.2
+          pip install -q .
+      - name: Demo, server on 127.0.0.1 only, manager login
+        run: |
+          . .venv/bin/activate
+          annocrew demo
+          annocrew start --no-browser --port 8080 > server.log 2>&1 &
+          for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
+          ss -ltn | grep ':8080 '
+          ss -ltn | grep -q '127.0.0.1:8080 ' && ! ss -ltn | grep -qE '(0.0.0.0|\*|\[::\]):8080 '
+          ! curl -s -m 3 -o /dev/null "http://$(hostname -I | awk '{print $1}'):8080/user/login/"   # not reachable from the network
+          c="-s -b jar -c jar"
+          curl $c -o /dev/null localhost:8080/user/login/
+          curl $c -o /dev/null -w '%{http_code}\n' -H "X-CSRFToken: $(awk '/csrftoken/{print $7}' jar)" \
+            -d email=manager@example.com -d password=annocrew-demo localhost:8080/user/login/ | grep -qx 302
+          curl $c localhost:8080/projects/ > projects.html
+          grep -q 'Team: assign' projects.html
+          js=$(grep -o 'src="/react-app/main[^"]*"' projects.html | cut -d'"' -f2)
+          curl -sf -o /dev/null "localhost:8080$js"   # the front end is in the release
+          curl $c localhost:8080/annocrew/projects/1/agreement/ | grep -q 'Krippendorff'
+      - if: failure()
+        run: tail -50 server.log
+
+  browser:
+    # The README walkthrough in Chromium on a fresh demo: browser/walkthrough.py
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: |
+          python3 -m venv .venv && . .venv/bin/activate
+          pip install -q label-studio==1.23.2 . playwright && playwright install --with-deps chromium
+      - name: Demo, server, walkthrough
+        run: |
+          . .venv/bin/activate
+          annocrew demo
+          annocrew start --no-browser --port 8080 > server.log 2>&1 &
+          for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
+          python browser/walkthrough.py
+      - if: failure()
+        run: tail -50 server.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: walkthrough-failure, path: "walkthrough-failure-*.png", if-no-files-found: ignore}
+
+  develop:
+    # Early warning only: current upstream develop, from source (no front end needed for API tests)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: {ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO: "1"}  # the one override of the 1.23.2 pin (see README)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: {python-version: "3.12"}
+      - name: Install upstream develop and annocrew
+        run: |
+          mkdir upstream && curl -sL https://codeload.github.com/HumanSignal/label-studio/tar.gz/refs/heads/develop \
+            | tar -xz -C upstream --strip-components=1 --exclude='*/web' --exclude='*/docs'
+          (cd upstream && uv export --frozen --no-hashes --no-emit-project -o ../req.txt)
+          uv venv && uv pip install -r req.txt && uv pip install --no-deps ./upstream
+          uv pip install --no-deps -e . && uv pip install pytest pytest-django scikit-learn krippendorff  # keep develop
+      - run: uv run --no-sync pytest -p no:logging
+      - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py
