@@ -110,5 +110,5 @@ jobs:
           uv venv && uv pip install -r req.txt && uv pip install --no-deps ./upstream
           uv pip install --no-deps -e . && uv pip install pytest pytest-django scikit-learn krippendorff  # keep develop
       - run: uv run --no-sync pytest -p no:logging
-      # develop refuses converting another user's annotation itself (upstream 4167560), so that leak test passes there
+      # develop refuses converting another user's submitted annotation itself (upstream 4167560; it still allows taking over a skip), so that leak test passes there
       - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py -k 'not test_convert_annotation_to_draft'

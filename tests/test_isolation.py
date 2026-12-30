@@ -84,6 +84,38 @@ def test_data_manager_list_hides_other_annotations(world, b):
 
 
 @leak
+def test_task_response_does_not_reveal_others_submitted(world):
+    """Two identical projects where A submitted in only one: B gets the very same task, field for field."""
+    import datetime
+
+    from annocrew.models import Assignment
+    from projects.models import Project
+    from tasks.models import Task
+
+    a, b = client_for(world.a, 'session'), client_for(world.b, 'session')
+    tasks = []
+    for title in ('X', 'Y'):
+        project = Project.objects.create(title=title, label_config=world.project.label_config, created_by=world.manager,
+                                         organization=world.project.organization)  # fmt: skip
+        task = Task.objects.create(project=project, data={'text': 'same'})
+        Assignment.objects.bulk_create([Assignment(task=task, user=world.a), Assignment(task=task, user=world.b)])
+        tasks.append(task)
+    when = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    Task.objects.filter(pk__in=[t.pk for t in tasks]).update(created_at=when, updated_at=when)
+    resp = a.post(f'/api/tasks/{tasks[0].id}/annotations/', {'result': RESULT}, format='json')
+    assert resp.status_code == 201, resp.content
+
+    def seen(task):
+        rows = b.get(f'/api/tasks?project={task.project_id}&fields=all').json()['tasks']
+        nxt = b.get(f'/api/projects/{task.project_id}/next/').json()
+        for row in (*rows, nxt):
+            row.pop('id'), row.pop('project', None)
+        return rows, nxt
+
+    assert seen(tasks[0]) == seen(tasks[1])
+
+
+@leak
 @pytest.mark.parametrize('column', ['annotations_results', 'annotators', 'total_annotations'])
 def test_data_manager_filters_cannot_probe_others_work(world, b, column):
     from urllib.parse import quote
@@ -565,24 +597,37 @@ def _tab_answer(resp):
     return resp.status_code, body
 
 
+def _bodies(v):
+    """The tab id in a form body, a multipart body, and a JSON body whose key is written with an escape."""
+    from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+
+    return [(f'view={v}', 'application/x-www-form-urlencoded'), (encode_multipart(BOUNDARY, {'view': v}), MULTIPART_CONTENT),
+            ('{"vi\\u0065w": %d}' % v, 'application/json')]  # fmt: skip
+
+
 @leak
-def test_tab_ids_they_cannot_list_answer_as_missing(world):
+@pytest.mark.parametrize('auth', ['session', 'jwt'])
+def test_tab_ids_they_cannot_list_answer_as_missing(world, auth):
     """A tab id the annotator cannot list gets the same answer as a tab that does not exist, wherever a
-    tab id is accepted; their own tab works, and the manager's own tab works for the manager."""
+    tab id is accepted (query or body, of any type); their own tab works, and the manager's own tab works
+    for the manager."""
     from data_manager.models import View
 
-    b, boss = client_for(world.b, 'session'), client_for(world.manager, 'session')
+    b, boss = client_for(world.b, auth), client_for(world.manager, auth)
     p = world.project.id
     mine = View.objects.create(project=world.project, user=world.b, data={})
     managers = View.objects.create(project=world.project, user=world.manager, data={})
     as_a = View.objects.create(project=world.project, user=world.a, data={})
     missing = max(mine.id, managers.id, as_a.id) + 1000
+    actions = f'/api/dm/actions?id=next_task&project={p}'
+    escaped = '{"vi\\u0065w": %d}'
     uses = [
         lambda c, v: c.get(f'/api/tasks?project={p}&view={v}'),
         lambda c, v: c.get(f'/api/tasks?view={v}'),
         lambda c, v: c.get(f'/api/projects/{p}/next/?view={v}'),
-        lambda c, v: c.post(f'/api/dm/actions?id=next_task&project={p}&view={v}', {}, format='json'),
-        lambda c, v: c.post(f'/api/dm/actions?id=next_task&project={p}', {'view': v}, format='json'),
+        lambda c, v: c.post(f'{actions}&view={v}', {}, format='json'),
+        lambda c, v: c.post(actions, {'view': v}, format='json'),
+        lambda c, v: c.post(actions, escaped % v, content_type='application/json'),
         lambda c, v: c.get(f'/api/dm/views/{v}?project={p}'),
     ]
     for use in uses:
@@ -594,6 +639,13 @@ def test_tab_ids_they_cannot_list_answer_as_missing(world):
         assert use(boss, managers.id).status_code == 200
     resp = b.get(f'/api/tasks?project={p}&view={mine.id}&view={managers.id}')
     assert _tab_answer(resp) == _tab_answer(b.get(f'/api/tasks?project={p}&view={missing}'))
+    # the tab id in a body, also on GET (which the labeling screen never sends with one)
+    for method, url in (('GET', f'/api/tasks?project={p}'), ('GET', '/api/tasks'), ('GET', f'/api/projects/{p}/next/'),
+                        ('POST', actions)):  # fmt: skip
+        for i in range(3):
+            expected = _tab_answer(b.generic(method, url, *_bodies(missing)[i]))
+            for other in (managers.id, as_a.id):
+                assert _tab_answer(b.generic(method, url, *_bodies(other)[i])) == expected, (method, url, i)
 
 
 @leak

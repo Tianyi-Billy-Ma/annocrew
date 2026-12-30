@@ -44,9 +44,10 @@ _SAFE_FIELDS = {
     'total_predictions', 'predictions_score', 'predictions_results', 'predictions_model_versions',
 }  # fmt: skip
 # Task fields an annotator gets (own work only where it is work). Every other field is blanked, so
-# fields upstream adds later stay closed until they are reviewed and listed here.
+# fields upstream adds later stay closed until they are reviewed and listed here. updated_at is not
+# listed: anyone's annotation moves it.
 TASK_FIELDS = (
-    'id', 'inner_id', 'data', 'meta', 'created_at', 'updated_at', 'project', 'file_upload', 'storage_filename',
+    'id', 'inner_id', 'data', 'meta', 'created_at', 'project', 'file_upload', 'storage_filename',
     'overlap', 'queue', 'unique_lock_id', 'predictions', 'total_predictions', 'predictions_results',
     'predictions_score', 'predictions_model_versions',
     # recomputed or filtered below to the annotator's own work:
@@ -88,8 +89,8 @@ def own_row(ret, task, user):
     """A serialized task as annotator `user` may see it: listed fields only, and only their own work.
     Used for Data Manager rows (patch 2) and the next-task responses (middleware)."""
     for key, value in ret.items():
-        if key not in TASK_FIELDS:  # blank, keeping the type: the front end maps over lists
-            ret[key] = type(value)() if isinstance(value, (list, dict, str, int, float)) else None
+        if key not in TASK_FIELDS:  # the blank must not depend on the value (completed_at "" vs null told
+            ret[key] = [] if isinstance(value, list) else None  # who submitted); lists stay lists: the front end maps over them
     # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
     own = list(task.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
     if 'annotations' in ret:

@@ -194,18 +194,20 @@ def _tab_id(value):
 
 
 def _hide_tabs(request, user):
-    """A tab id the annotator cannot list becomes one that does not exist, wherever it is passed (query
-    or JSON body), so upstream answers exactly as for a missing tab and does not reveal that it exists."""
+    """A tab id the annotator cannot list becomes one that does not exist, in the query or the JSON body,
+    so upstream answers exactly as for a missing tab and does not reveal that it exists. Other bodies
+    never reach a view that reads a tab id: refused on GET in process_view, and by the views that take
+    a POST (only JSON is let through to them)."""
     from data_manager.models import View
 
-    if not any(_tab_id(v) for v in request.GET.getlist('view')) and b'"view"' not in request.body:
+    body = _json_body(request) or {}  # parsed, so an escaped key ("vi\u0065w") is seen as upstream sees it
+    if not any(_tab_id(v) for v in request.GET.getlist('view')) and not _tab_id(body.get('view')):
         return
     listed = {str(i) for i in View.objects.filter(user=user, project__organization=user.active_organization).values_list('id', flat=True)}
     if any(_tab_id(v) and v not in listed for v in request.GET.getlist('view')):
         request.GET = request.GET.copy()
         request.GET.setlist('view', [str(NO_TAB)])
-    body = _json_body(request)
-    if body and _tab_id(body.get('view')) and str(body['view']) not in listed:
+    if _tab_id(body.get('view')) and str(body['view']) not in listed:
         body['view'] = NO_TAB
         request._body = json.dumps(body).encode()
         request.META['CONTENT_LENGTH'] = str(len(request._body))
@@ -281,6 +283,8 @@ class AnnotatorGate:
             name = 'users.api.UserAPI.list'  # the Data Manager reads it for avatars; answered with only themselves
         if request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
+        if request.method in READ and request.body:  # upstream reads a body on GET too; the front end never sends one
+            return _forbidden('a GET request carries no body')
         _hide_tabs(request, user)
         if request.method not in READ:
             body = _json_body(request)

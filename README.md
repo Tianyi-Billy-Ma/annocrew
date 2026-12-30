@@ -100,7 +100,7 @@ Most of it uses settings Label Studio already reads:
   - **Allow-list of API views.** It lists the API views an annotator may call, and with which methods. Everything else returns 403 for annotators: project settings, import, export and export snapshots, storages, webhooks, ML, members, predictions, API token settings. Routes upstream adds later stay closed until someone reviews them and adds them to the list.
   - **Data Manager actions.** An annotator may run only `next_task`. A repeated `id`, an `id` in the body, or a body `id` that differs from the query is refused.
   - **Query and body must agree.** On every route an annotator may write to, a `project` in the body must match the `project` in the query. A new tab must be in a project of the annotator's organization. A tab's body may carry only tab fields; its owner and project cannot be changed.
-  - **Tab ids.** Wherever a tab id is accepted (the task list, next task, Data Manager actions, in the query or the body), a tab the annotator cannot list is replaced by an id that never exists, so the answer is exactly the one for a missing tab and does not reveal that the tab exists.
+  - **Tab ids.** Wherever a tab id is accepted (the task list, next task, Data Manager actions, in the query or the body), a tab the annotator cannot list is replaced by an id that never exists, so the answer is exactly the one for a missing tab and does not reveal that the tab exists. A GET request with a body is refused (upstream reads a tab id from a form, multipart or JSON body even on GET; the front end never sends one), and a JSON body is read parsed, as upstream reads it.
   - **Writes to annotations and drafts.** These must be to the annotator's own task and their own work.
     - On create, `completed_by` is always the requester.
     - `completed_by`, `user`, `updated_by`, `task` and `project` may only carry their true value.
@@ -124,7 +124,7 @@ annocrew's own pages check CSRF tokens. Label Studio's `DisableCSRF` middleware 
 Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew/patches.py`](annocrew/patches.py), and the original is still called:
 
 1. `data_manager.managers.PreparedTaskManager.only_filtered` is where the Data Manager task list starts. So do its counts, next task, label-stream history, bulk actions and tab exports. The wrapper keeps only the annotator's assigned tasks. It also ignores their filters (nested ones included) and sort orders on columns computed from other people's annotations, so those columns cannot be used to probe.
-2. `data_manager.serializers.DataManagerTaskSerializer.to_representation` builds Data Manager rows and task detail. An annotator gets an **allow-list** of fields, with their own annotations, drafts and counts only. Every other field is blanked, so fields upstream adds later stay closed. The next-task responses are not built here; the middleware passes them through the same filter.
+2. `data_manager.serializers.DataManagerTaskSerializer.to_representation` builds Data Manager rows and task detail. An annotator gets an **allow-list** of fields, with their own annotations, drafts and counts only. Every other field is blanked to the same value whatever it held (an empty list for a list, otherwise null), so it cannot tell whether someone else submitted, and fields upstream adds later stay closed. `updated_at` is blanked too: anyone's annotation moves it. The next-task responses are not built here; the middleware passes them through the same filter.
 3. `data_manager.api.TaskPagination.paginate_totals_queryset`: the Data Manager footer counts only the annotator's own annotations.
 4. `tasks.api.AnnotationsListAPI.get_queryset`: a shared task's annotation list shows only the annotator's own annotations.
 5. `tasks.api.AnnotationDraftListAPI.filter_queryset`: the same for drafts.
@@ -148,7 +148,8 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 - converting another annotator's annotation to a draft
 - webhooks and project settings
 - the organization (invite token), the member list and the API token settings
-- Data Manager tabs (their own only, planted in another project, owner or project changed), and tab ids they cannot list, which must answer exactly like a missing tab
+- Data Manager tabs (their own only, planted in another project, owner or project changed), and tab ids they cannot list, which must answer exactly like a missing tab, in the query or in a form, multipart or JSON body
+- the task as an annotator sees it, which must be identical, field for field, whether or not another annotator submitted it
 - requeued skipped and postponed tasks, which must come back even after another annotator finished the task
 
 Every denial must be exactly 403 (a tab that is not theirs is 404, because their tab list does not contain it), and the same request is shown to succeed for A or for a manager. A sweep also calls **every other API route** with every method as an annotator. It requires exactly 403, from a URL that resolves to that route. Every check runs with session login, legacy token and JWT.
@@ -193,7 +194,7 @@ CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs on every 
 
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)
 
-A daily job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and fails when they fail. Its annocrew-off run leaves out `test_convert_annotation_to_draft`, because develop itself now refuses that conversion ([upstream 4167560](https://github.com/HumanSignal/label-studio/commit/4167560d1f5dcf3e1119b003f12a4ca45b41778f)); the run against 1.23.2 keeps it.
+A daily job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and fails when they fail. Its annocrew-off run leaves out `test_convert_annotation_to_draft`, because develop itself now refuses converting another user's submitted annotation (it still allows taking over their skip, which annocrew refuses; [upstream 4167560](https://github.com/HumanSignal/label-studio/commit/4167560d1f5dcf3e1119b003f12a4ca45b41778f)); the run against 1.23.2 keeps it.
 
 ## License
 
