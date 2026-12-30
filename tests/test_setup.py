@@ -9,17 +9,38 @@ from tests.fixtures import client_for, world  # noqa: F401
 
 @pytest.mark.skipif(OFF, reason='checks the add-on itself')
 def test_refuses_a_label_studio_without_what_isolation_needs(monkeypatch):
-    """The guard checks the hooks themselves: a build whose version looks new enough but lacks one is refused."""
-    import label_studio
-    from data_manager.api import TaskPagination
+    """The guard checks the hooks themselves, defined on the class: an inherited method is not the one wrapped."""
+    from tasks.api import AnnotationsListAPI
 
     from annocrew import patches
 
     patches.check()  # the supported release passes
-    monkeypatch.setattr(label_studio, '__version__', '1.24.0.dev0')
-    monkeypatch.delattr(TaskPagination, 'paginate_totals_queryset')
-    with pytest.raises(ImproperlyConfigured, match='paginate_totals_queryset'):
+    monkeypatch.delattr(AnnotationsListAPI, 'get_queryset')  # GenericAPIView's is still inherited
+    assert callable(AnnotationsListAPI.get_queryset)
+    with pytest.raises(ImproperlyConfigured, match='AnnotationsListAPI.get_queryset'):
         patches.check()
+
+
+@pytest.mark.skipif(OFF, reason='checks the add-on itself')
+def test_supports_exactly_1_23_2_unless_overridden(monkeypatch):
+    import label_studio
+
+    from annocrew import patches
+
+    monkeypatch.delenv('ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO', raising=False)
+    monkeypatch.setattr(label_studio, '__version__', '1.23.3')
+    with pytest.raises(ImproperlyConfigured, match='1.23.2'):
+        patches.check()
+    monkeypatch.setenv('ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO', '1')
+    patches.check()
+
+
+def test_package_pins_the_supported_release():
+    import tomllib
+    from pathlib import Path
+
+    project = tomllib.loads((Path(__file__).parents[1] / 'pyproject.toml').read_text())['project']
+    assert project['dependencies'] == ['label-studio==1.23.2']
 
 
 @pytest.mark.leak

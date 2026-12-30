@@ -376,11 +376,33 @@ def test_export_snapshots(world, b):
     assert boss.post(f'/api/projects/{world.project.id}/exports/', {}, format='json').status_code == 201
 
 
+DECOYS = ('{ref}.orig', 'see {ref} for the original', 'x{ref}', '{ref}/')  # B's task mentions A's file
+
+
+def _mention(task, refs):
+    task.data['decoys'] = [d.format(ref=r) for r in refs for d in DECOYS]
+    task.data['note'] = {'nested': [f'compare with {refs[0]}']}
+    task.save()
+
+
 @leak
 def test_uploaded_files(world, b, owner):
-    assert b.get('/data/' + world.files['a']).status_code in DENIED
+    _mention(world.t_b, ['/data/' + world.files['a'], world.files['a']])
+    assert b.get('/data/' + world.files['a']).status_code == 403
     assert owner.get('/data/' + world.files['a']).status_code == 200
     assert b.get('/data/' + world.files['b']).status_code == 200
+
+
+def test_uploaded_file_with_non_ascii_name(world, b):
+    from data_import.models import FileUpload
+    from django.core.files.base import ContentFile
+
+    upload = FileUpload(user=world.manager, project=world.project)
+    upload.file.save('b_Überprüfung_名前.txt', ContentFile('b'), save=True)
+    world.t_b.data['file2'] = upload.url  # as upstream's import writes it: percent-encoded
+    world.t_b.save()
+    assert '%' in upload.url
+    assert b.get(upload.url).status_code == 200
 
 
 @leak
@@ -392,11 +414,39 @@ def test_local_storage_files(world, b, owner, settings, tmp_path):
     (tmp_path / 'local').mkdir()
     for who, task in (('a', world.t_a), ('b', world.t_b)):
         (tmp_path / 'local' / f'{who}.txt').write_text(who)
+        (tmp_path / 'local' / f'{who}.txt.orig').write_text(who)
         task.data['local'] = f'/data/local-files/?d=local/{who}.txt'
         task.save()
+    world.t_b.data['local2'] = 'http://localhost:8080/data/local-files/?d=local%2Fb.txt.orig'
+    world.t_b.save()
+    _mention(world.t_b, ['/data/local-files/?d=local/a.txt', 'local/a.txt', 'd=local/a.txt'])
     LocalFilesImportStorage.objects.create(project=world.project, path=str(tmp_path / 'local'))
-    assert b.get('/data/local-files/?d=local/a.txt').status_code in DENIED
+    assert b.get('/data/local-files/?d=local/a.txt').status_code == 403
     assert owner.get('/data/local-files/?d=local/a.txt').status_code == 200
+    assert b.get('/data/local-files/?d=local/b.txt').status_code == 200
+    assert b.get('/data/local-files/?d=local/b.txt.orig').status_code == 200  # absolute, encoded URL
+
+
+@leak
+def test_cloud_storage_files(world, b, owner):
+    import base64
+
+    from io_storages.s3.models import S3ImportStorage
+
+    S3ImportStorage.objects.create(project=world.project, bucket='bkt', presign=True, region_name='us-east-1',
+                                   aws_access_key_id='test', aws_secret_access_key='test')  # fmt: skip
+    for who, task in (('a', world.t_a), ('b', world.t_b), ('a', world.t_ab)):
+        task.data['image'] = f's3://bkt/{who}.jpg'
+        task.save()
+    _mention(world.t_b, ['s3://bkt/a.jpg'])
+
+    def resolve(client, task, uri):
+        return client.get(f'/tasks/{task.id}/resolve/?fileuri={base64.urlsafe_b64encode(uri.encode()).decode()}')
+
+    assert resolve(b, world.t_b, 's3://bkt/a.jpg').status_code == 403
+    assert resolve(owner, world.t_a, 's3://bkt/a.jpg').status_code in (302, 303)
+    assert resolve(b, world.t_b, 's3://bkt/b.jpg').status_code in (302, 303)
+    assert resolve(b, world.t_ab, 's3://bkt/a.jpg').status_code in (302, 303)  # shared task: both may see it
 
 
 @leak

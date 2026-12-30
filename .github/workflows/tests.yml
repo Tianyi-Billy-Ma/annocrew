@@ -69,6 +69,7 @@ jobs:
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env: {ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO: "1"}  # the one override of the 1.23.2 pin (see README)
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -78,6 +79,7 @@ jobs:
           mkdir upstream && curl -sL https://codeload.github.com/HumanSignal/label-studio/tar.gz/refs/heads/develop \
             | tar -xz -C upstream --strip-components=1 --exclude='*/web' --exclude='*/docs'
           (cd upstream && uv export --frozen --no-hashes --no-emit-project -o ../req.txt)
-          uv venv && uv pip install -r req.txt && uv pip install --no-deps ./upstream && uv pip install -e '.[test]'
+          uv venv && uv pip install -r req.txt && uv pip install --no-deps ./upstream
+          uv pip install --no-deps -e . && uv pip install pytest pytest-django scikit-learn krippendorff  # keep develop
       - run: uv run --no-sync pytest -p no:logging
       - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py

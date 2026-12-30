@@ -1,9 +1,8 @@
 import base64
 import json
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from django.db.models import TextField
-from django.db.models.functions import Cast
+from django.conf import settings
 from django.http import JsonResponse
 from rest_framework.exceptions import APIException
 from rest_framework.request import Request
@@ -86,10 +85,36 @@ def _api_user(request):
         return request.user
 
 
-def _referenced_by(tasks, value):
-    """Whether any of `tasks` names `value` (a file path or URI) in its data."""
-    # shortcut: substring match on the JSON text; a non-ASCII name is stored \u-escaped and is denied
-    return bool(value) and tasks.annotate(_t=Cast('data', TextField())).filter(_t__contains=value).exists()
+def _strings(value):
+    """Every string in a task's data, however deeply nested."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _file_refs(value):
+    """What a task data value points to: itself as a storage URI, its decoded URL path (an upload) and,
+    for a local-files URL, its decoded d= parameter. Free text that mentions a path points to nothing."""
+    url, prefix = urlsplit(value), settings.FORCE_SCRIPT_NAME or ''
+    path = unquote(url.path)
+    path = path[len(prefix):] if prefix and path.startswith(prefix + '/') else path  # served under a subpath
+    yield 'uri', value
+    yield 'path', path
+    if path == '/data/local-files/':
+        yield from (('local', d) for d in parse_qs(url.query).get('d', []))
+
+
+def _referenced_by(tasks, kind, ref):
+    """Whether any of `tasks` has a data value that points exactly at `ref`."""
+    # shortcut: reads every assigned task's data per file request; add a file-reference index if
+    #   annotators get tens of thousands of tasks each
+    refs = (r for data in tasks.values_list('data', flat=True).iterator() for v in _strings(data) for r in _file_refs(v))
+    return bool(ref) and (kind, ref) in refs
 
 
 def _decode_uri(fileuri):
@@ -232,15 +257,15 @@ class AnnotatorGate:
 
         if name == 'io_storages.localfiles.views.localfiles_data':
             mine = Task.objects.filter(annocrew_assignments__user=user)
-            if not _referenced_by(mine, 'd=' + request.GET.get('d', '')):
+            if not _referenced_by(mine, 'local', request.GET.get('d', '')):
                 return _forbidden()
         if name == 'data_import.api.UploadedFileResponse':
             mine = Task.objects.filter(annocrew_assignments__user=user)
-            if not _referenced_by(mine, 'upload/' + view_kwargs.get('filename', '')):
+            if not _referenced_by(mine, 'path', '/data/upload/' + view_kwargs.get('filename', '')):
                 return _forbidden()
         if name == 'io_storages.proxy_api.TaskResolveStorageUri':
             task = Task.objects.filter(pk=view_kwargs.get('task_id'), annocrew_assignments__user=user)
-            if not _referenced_by(task, _decode_uri(request.GET.get('fileuri', ''))):
+            if not _referenced_by(task, 'uri', _decode_uri(request.GET.get('fileuri', ''))):
                 return _forbidden()
         return None
 

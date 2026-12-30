@@ -5,9 +5,9 @@ description = "Task assignment, annotator isolation and inter-annotator agreemen
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.11"
-# Tested on label-studio 1.23.2; install that first (see README). annocrew refuses to start on a
-# release that lacks what isolation needs.
-dependencies = ["label-studio>=1.23.2"]
+# The supported release. annocrew refuses to start on another one unless
+# ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1 is set (see README).
+dependencies = ["label-studio==1.23.2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-django>=4.9", "scikit-learn>=1.5", "krippendorff>=0.8"]

@@ -5,6 +5,7 @@ assigned to others, or other annotators' work on a task they share, or miss task
 """
 
 import inspect
+import os
 import re
 
 import data_manager.actions.next_task as next_task_action
@@ -24,9 +25,13 @@ TARGETS = [
     (DataManagerTaskSerializer, 'to_representation'),
     (TaskPagination, 'paginate_totals_queryset'),
     (AnnotationsListAPI, 'get_queryset'),
-    (AnnotationDraftListAPI, 'get_queryset'),
+    # 1.23.2 narrows drafts in filter_queryset (get_queryset is inherited); develop moved it to get_queryset
+    (AnnotationDraftListAPI, next((a for a in ('filter_queryset', 'get_queryset') if a in AnnotationDraftListAPI.__dict__), 'filter_queryset')),
     (next_task_functions, 'get_next_task'),
 ]
+SUPPORTED = '1.23.2'
+# The one override: try another release anyway (the hook checks below still run). The daily develop job sets it.
+OVERRIDE = 'ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO'
 # modules that imported get_next_task by name, so the wrapper is bound there too
 NEXT_TASK_USERS = (next_task_functions, projects.api, next_task_action)
 
@@ -98,13 +103,23 @@ def own_row(ret, task, user):
 
 
 def check():
-    """Refuses to run on a Label Studio that lacks what isolation needs (whatever its version says)."""
+    """Refuses to run on a Label Studio other than the supported release, or one that lacks what isolation needs."""
+    import label_studio
     from data_manager import actions
     from tasks.models import Annotation, Task
 
     from annocrew import mixins
 
-    missing = [f'{c.__module__}.{c.__name__}.{a}' for c, a in TARGETS if not callable(getattr(c, a, None))]
+    if label_studio.__version__ != SUPPORTED and not os.environ.get(OVERRIDE):
+        raise ImproperlyConfigured(
+            f'annocrew supports label-studio {SUPPORTED} only, found {label_studio.__version__}. Install '
+            f'label-studio=={SUPPORTED}, or set {OVERRIDE}=1 to try this release at your own risk (see README).'
+        )
+    # defined by the class or module itself: an inherited method is not the code the wrapper replaces
+    missing = [f'{c.__name__}.{a}' for c, a in TARGETS if not callable(c.__dict__.get(a))]
+    missing += [f'{m.__name__}.get_next_task' for m in NEXT_TASK_USERS if 'get_next_task' not in m.__dict__]
+    if 'assigned_flag' not in inspect.signature(next_task_functions.get_next_task).parameters:
+        missing.append('get_next_task(assigned_flag)')
     if not issubclass(Task, mixins.TaskMixin):
         missing.append('settings.TASK_MIXIN (tasks.models.Task does not use it)')
     if not issubclass(Annotation, mixins.AnnotationMixin):
@@ -114,7 +129,7 @@ def check():
     if missing:
         raise ImproperlyConfigured(
             'annocrew cannot isolate annotators on this Label Studio; missing: ' + ', '.join(missing)
-            + '. Supported: label-studio 1.23.2 (see README).'
+            + f'. Supported: label-studio {SUPPORTED} (see README).'
         )
 
 
@@ -170,15 +185,15 @@ def apply():
 
     # 4, 5. The annotation and draft lists of a task: only the annotator's own. (The middleware already
     #    refuses tasks not assigned to them; on a shared task upstream 1.23 lists everyone's.)
-    def own_only(get_queryset, author):
-        def get_own_queryset(self):
-            queryset = get_queryset(self)
+    def own_only(method, author):
+        def own(self, *args):
+            queryset = method(self, *args)
             return queryset.filter(**{author: self.request.user}) if is_annotator(self.request.user) else queryset
 
-        return get_own_queryset
+        return own
 
-    AnnotationsListAPI.get_queryset = own_only(AnnotationsListAPI.get_queryset, 'completed_by')
-    AnnotationDraftListAPI.get_queryset = own_only(AnnotationDraftListAPI.get_queryset, 'user')
+    for cls, attr, author in ((AnnotationsListAPI, 'get_queryset', 'completed_by'), (AnnotationDraftListAPI, TARGETS[4][1], 'user')):
+        setattr(cls, attr, own_only(getattr(cls, attr), author))
 
     # 6. The labeling queue (next task, Label All Tasks): an annotator works through every task
     #    assigned to them, even one others already finished. This is upstream's own manual-assignment
