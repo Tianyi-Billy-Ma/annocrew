@@ -117,6 +117,32 @@ def _queue(b, world, take):
     return bodies
 
 
+def _filtered(b, world, *items):
+    from urllib.parse import quote
+
+    query = {'filters': {'conjunction': 'and', 'items': list(items)}}
+    return task_ids(b.get(f'/api/tasks/?project={world.project.id}&query={quote(json.dumps(query))}'))[0]
+
+
+def test_data_manager_filters_on_data_and_id(world, b):
+    """An annotator's own filters on task data and ID work (they returned 500 on 1.23.2)."""
+    text = {'filter': 'filter:tasks:data.text', 'operator': 'contains', 'type': 'String', 'value': 'A and'}
+    task_id = {'filter': 'filter:tasks:id', 'operator': 'equal', 'type': 'Number', 'value': world.t_b.id}
+    assert _filtered(b, world, text) == {world.t_ab.id}
+    assert _filtered(b, world, task_id) == {world.t_b.id}
+    assert _filtered(b, world, {**text, 'child_filter': task_id}) == set()  # parent and child both apply
+    assert _filtered(b, world, {**task_id, 'child_filter': {**text, 'value': 'B only'}}) == {world.t_b.id}
+
+
+@leak
+def test_data_manager_hidden_column_in_child_filter_is_dropped(world, b):
+    task_id = {'filter': 'filter:tasks:id', 'operator': 'greater', 'type': 'Number', 'value': 0}
+    probe = {'filter': 'filter:tasks:total_annotations', 'operator': 'greater_or_equal', 'type': 'Number', 'value': 1}
+    assert _filtered(b, world, {**task_id, 'child_filter': probe}) == world.b_ids
+    deeper = {**task_id, 'child_filter': {**task_id, 'child_filter': probe}}
+    assert _filtered(b, world, deeper) == world.b_ids
+
+
 @leak
 def test_next_task(world, b):
     bodies = _queue(b, world, lambda: b.get(f'/api/projects/{world.project.id}/next/'))

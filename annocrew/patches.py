@@ -53,13 +53,17 @@ def _safe(column):
     return name.startswith('data.') or name in _SAFE_FIELDS
 
 
+def _safe_filter(f):
+    """The filter and every filter nested in it (child_filter on 1.23.2, a child_filters list on develop)."""
+    children = getattr(f, 'child_filters', None) or [c for c in [getattr(f, 'child_filter', None)] if c]
+    return _safe(f.filter) and all(_safe_filter(c) for c in children)
+
+
 def _own_view(prepare_params):
     """The same view with filters and orderings on annotation-derived fields dropped."""
     update = {'ordering': [o for o in prepare_params.ordering if _safe(o)]}
     if prepare_params.filters:
-        items = [
-            f for f in prepare_params.filters.items if _safe(f.filter) and all(_safe(c.filter) for c in f.child_filters)
-        ]
+        items = [f for f in prepare_params.filters.items if _safe_filter(f)]
         update['filters'] = Filters(conjunction=prepare_params.filters.conjunction, items=items) if items else None
     return prepare_params.model_copy(update=update)
 
