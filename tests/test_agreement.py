@@ -236,3 +236,31 @@ def test_compute_spans_and_rectangles():
     assert strict['ner']['overall']['f1'] == pytest.approx(f1(1, 2, 1))
     rotated = [(1, 'a', [rect('car', 0, 0, 5, 5, rotation=30)]), (1, 'b', [rect('car', 0, 0, 5, 5)])]
     assert not by_control(compute(rotated))['box']['supported']
+
+
+def test_labels_on_audio_are_not_supported():
+    """Labels on Audio carry seconds, not character offsets: reported as unsupported, not scored."""
+    config = '''<View><Audio name="audio" value="$audio"/><Text name="text" value="$text"/>
+      <Labels name="seg" toName="audio"><Label value="speech"/></Labels>
+      <Labels name="ner" toName="text"><Label value="PER"/></Labels></View>'''
+    controls = controls_from_config(config)
+    assert controls['ner'] == 'labels' and controls['seg'] != 'labels'
+    seg = {'from_name': 'seg', 'to_name': 'audio', 'type': 'labels', 'value': {'start': 0.5, 'end': 1.5, 'labels': ['speech']}}
+    report = by_control(compute([(1, w, [seg]) for w in 'ab'], controls))['seg']
+    assert not report['supported'] and 'audio' in report['reason'].lower() and report['overall'] == {}
+
+
+def test_matching_is_maximal_not_greedy():
+    # greedy takes the best pair (a0, b0) first and leaves a1 and b1 unmatched; the best matching pairs
+    # a0-b1 and a1-b0, both above the threshold
+    a = [('X', (0, 10)), ('X', (6, 16))]
+    b = [('X', (2, 12)), ('X', (-4, 8))]
+    (_, a0), (_, a1), (_, b0), (_, b1) = a + b
+    assert span_iou(a0, b0) > span_iou(a0, b1) >= 0.4 and span_iou(a1, b0) >= 0.4 > span_iou(a1, b1)
+    assert match_counts(a, b, span_iou, 0.4) == (2, 0, 0)
+
+
+def test_identical_zero_length_regions_match():
+    assert span_iou((5, 5), (5, 5)) == 1.0 and span_iou((5, 5), (6, 6)) == 0.0
+    assert rect_iou((1, 1, 0, 0), (1, 1, 0, 0)) == 1.0 and rect_iou((1, 1, 0, 0), (0, 0, 2, 2)) == 0.0
+    assert match_counts([('X', (5, 5))], [('X', (5, 5))], span_iou, 0.5) == (1, 0, 0)

@@ -1,7 +1,8 @@
 """Inter-annotator agreement computed from existing annotations.
 
 Supported: single-choice classification (percent agreement, Cohen's kappa, Krippendorff's alpha,
-nominal) and text spans / rectangles (pairwise F1 at an IoU threshold, same label required).
+nominal) and text spans (Labels on Text) / rectangles (pairwise F1 at an IoU threshold, same label
+required, largest one-to-one matching).
 Anything else is reported as not supported instead of producing a number.
 """
 
@@ -55,7 +56,7 @@ def krippendorff_alpha_nominal(units):
 def span_iou(a, b):
     inter = max(0, min(a[1], b[1]) - max(a[0], b[0]))
     union = (a[1] - a[0]) + (b[1] - b[0]) - inter
-    return inter / union if union > 0 else 0.0
+    return inter / union if union > 0 else float(a == b)  # zero-length: only the identical one matches
 
 
 def rect_iou(a, b):
@@ -64,28 +65,25 @@ def rect_iou(a, b):
     iy = max(0.0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1]))
     inter = ix * iy
     union = a[2] * a[3] + b[2] * b[3] - inter
-    return inter / union if union > 0 else 0.0
+    return inter / union if union > 0 else float(tuple(a) == tuple(b))
 
 
 def match_counts(items_a, items_b, iou, threshold):
-    """Greedy one-to-one matching by highest IoU; items are (label, geometry). Returns (tp, fp, fn)."""
-    candidates = sorted(
-        (
-            (iou(ga, gb), i, j)
-            for i, (la, ga) in enumerate(items_a)
-            for j, (lb, gb) in enumerate(items_b)
-            if la == lb
-        ),
-        reverse=True,
-    )
-    used_a, used_b, tp = set(), set(), 0
-    for score, i, j in candidates:
-        if score < threshold:
-            break
-        if i not in used_a and j not in used_b:
-            used_a.add(i)
-            used_b.add(j)
-            tp += 1
+    """Largest one-to-one matching of same-label items with IoU >= threshold (augmenting paths), so
+    true positives are as many as possible. Items are (label, geometry). Returns (tp, fp, fn)."""
+    edges = [[j for j, (lb, gb) in enumerate(items_b) if la == lb and iou(ga, gb) >= threshold] for la, ga in items_a]
+    owner = {}  # b index -> a index
+
+    def augment(i, seen):
+        for j in edges[i]:
+            if j not in seen:
+                seen.add(j)
+                if j not in owner or augment(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+
+    tp = sum(augment(i, set()) for i in range(len(items_a)))
     return tp, len(items_a) - tp, len(items_b) - tp
 
 
@@ -117,12 +115,16 @@ def controls_from_config(label_config):
         root = fromstring(label_config or '<View/>')
     except Exception:
         return {}
+    objects = {el.get('name'): el.tag.lower() for el in root.iter() if el.get('name') and not el.get('toName')}
     controls = {}
     for el in root.iter():
         if el.get('name') and el.get('toName'):
             kind = el.tag.lower()
             if kind == 'choices' and el.get('choice') == 'multiple':
                 kind = 'choices-multiple'
+            targets = {objects.get(t.strip()) for t in el.get('toName').split(',')}
+            if kind == 'labels' and targets != {'text'}:  # offsets in characters only on Text; Audio has seconds
+                kind = 'labels-' + '-'.join(sorted(str(t) for t in targets))
             controls[el.get('name')] = kind
     return controls
 
@@ -220,6 +222,7 @@ def compute(annotations, controls, iou_threshold=0.5):
         elif report['reason'] is None:
             kind = report['type']
             report['reason'] = ('multiple-choice controls are not supported (only single-choice)' if kind == 'choices-multiple'
+                                else f'labels on {kind[7:]} are not supported (only on Text)' if kind.startswith('labels-')
                                 else f'"{kind}" controls are not supported')  # fmt: skip
     return list(reports.values())
 
