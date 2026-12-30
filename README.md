@@ -17,7 +17,7 @@ Status: early MVP. Read [Known gaps](#known-gaps) before you rely on isolation.
 | Label Studio | Status |
 | --- | --- |
 | **1.23.2** (`pip install label-studio==1.23.2`) | **Supported.** Every pull request runs the full test suite against it, with the add-on on and off, plus the README install and a browser walkthrough. annocrew's package requires exactly this release. |
-| Current `develop` | Tested daily in CI, with the override below. It may break without notice. |
+| Current `develop` | Tested daily in CI, with the override below. The job turns red when upstream breaks annocrew. |
 | Anything else | annocrew refuses to start. |
 
 The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew with `pip install --no-deps .` next to it). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
@@ -28,7 +28,7 @@ You need Python 3.10, 3.11, 3.12 or 3.13. Python 3.14 does not work: label-studi
 
 ```sh
 gh repo clone Tianyi-Billy-Ma/annocrew && cd annocrew
-python3 -m venv .venv && . .venv/bin/activate
+python3.12 -m venv .venv && . .venv/bin/activate   # or python3.13; a plain python3 may be 3.14, which fails
 pip install label-studio==1.23.2
 pip install .
 
@@ -100,6 +100,7 @@ Most of it uses settings Label Studio already reads:
   - **Allow-list of API views.** It lists the API views an annotator may call, and with which methods. Everything else returns 403 for annotators: project settings, import, export and export snapshots, storages, webhooks, ML, members, predictions, API token settings. Routes upstream adds later stay closed until someone reviews them and adds them to the list.
   - **Data Manager actions.** An annotator may run only `next_task`. A repeated `id`, an `id` in the body, or a body `id` that differs from the query is refused.
   - **Query and body must agree.** On every route an annotator may write to, a `project` in the body must match the `project` in the query. A new tab must be in a project of the annotator's organization. A tab's body may carry only tab fields; its owner and project cannot be changed.
+  - **Tab ids.** Wherever a tab id is accepted (the task list, next task, Data Manager actions, in the query or the body), a tab the annotator cannot list is replaced by an id that never exists, so the answer is exactly the one for a missing tab and does not reveal that the tab exists.
   - **Writes to annotations and drafts.** These must be to the annotator's own task and their own work.
     - On create, `completed_by` is always the requester.
     - `completed_by`, `user`, `updated_by`, `task` and `project` may only carry their true value.
@@ -127,7 +128,7 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 3. `data_manager.api.TaskPagination.paginate_totals_queryset`: the Data Manager footer counts only the annotator's own annotations.
 4. `tasks.api.AnnotationsListAPI.get_queryset`: a shared task's annotation list shows only the annotator's own annotations.
 5. `tasks.api.AnnotationDraftListAPI.filter_queryset`: the same for drafts.
-6. `projects.functions.next_task.get_next_task`: for annotators it turns on upstream's own manual-assignment mode (`assigned_flag`), so their queue holds every task assigned to them that they have not done, even one another annotator already finished. It is rebound where `projects.api` and `data_manager.actions.next_task` imported it.
+6. `projects.functions.next_task.get_next_task`: for annotators it turns on upstream's own manual-assignment mode (`assigned_flag`), so their queue holds every task assigned to them that they have not done, even one another annotator already finished. Their postponed tasks, and their skipped tasks when the project requeues skips to the same annotator, come back in upstream's order, but whether or not someone else finished them (upstream requeues them only while nobody has, which would reveal others' work). It is rebound where `projects.api` and `data_manager.actions.next_task` imported it.
 7. `data_manager.api.ViewAPI.get_queryset`: Data Manager tabs. Each annotator sees and changes only their own; managers see the others, without the annotators' tabs.
 
 ### What the tests prove
@@ -147,7 +148,8 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 - converting another annotator's annotation to a draft
 - webhooks and project settings
 - the organization (invite token), the member list and the API token settings
-- Data Manager tabs (their own only, planted in another project, owner or project changed)
+- Data Manager tabs (their own only, planted in another project, owner or project changed), and tab ids they cannot list, which must answer exactly like a missing tab
+- requeued skipped and postponed tasks, which must come back even after another annotator finished the task
 
 Every denial must be exactly 403 (a tab that is not theirs is 404, because their tab list does not contain it), and the same request is shown to succeed for A or for a manager. A sweep also calls **every other API route** with every method as an annotator. It requires exactly 403, from a URL that resolves to that route. Every check runs with session login, legacy token and JWT.
 
@@ -191,7 +193,7 @@ CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs on every 
 
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)
 
-A daily job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and is allowed to fail.
+A daily job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and fails when they fail. Its annocrew-off run leaves out `test_convert_annotation_to_draft`, because develop itself now refuses that conversion ([upstream 4167560](https://github.com/HumanSignal/label-studio/commit/4167560d1f5dcf3e1119b003f12a4ca45b41778f)); the run against 1.23.2 keeps it.
 
 ## License
 

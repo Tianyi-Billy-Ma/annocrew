@@ -196,6 +196,28 @@ def test_queue_includes_shared_tasks_others_finished(world, b):
     assert world.t_ab.id in {t['id'] for t in bodies}
 
 
+@leak
+@pytest.mark.parametrize('how', ['skipped', 'postponed'])
+def test_requeued_task_does_not_reveal_others_finished_it(world, b, how):
+    """B's skipped (requeue for me) or postponed shared task comes back to B whether or not A finished it;
+    upstream requeues it only while nobody has finished it."""
+    from tasks.models import Task
+
+    world.project.skip_queue = 'REQUEUE_FOR_ME'
+    world.project.save()
+    if how == 'skipped':
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': [], 'was_cancelled': True}, format='json')
+    else:
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/drafts', {'result': RESULT, 'was_postponed': True}, format='json')
+    assert resp.status_code == 201, resp.content
+    assert b.post(f'/api/tasks/{world.t_b.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    Task.objects.filter(pk=world.t_ab.pk).update(is_labeled=True)  # A finished it
+    for take in (lambda: b.get(f'/api/projects/{world.project.id}/next/'),
+                 lambda: b.post(f'/api/dm/actions?id=next_task&project={world.project.id}', {}, format='json')):  # fmt: skip
+        resp = take()
+        assert resp.status_code == 200 and resp.json()['id'] == world.t_ab.id, resp.content
+
+
 # --- annotations, drafts, predictions --------------------------------------------------------
 
 
@@ -534,6 +556,44 @@ def test_data_manager_tabs(world):
     assert b.delete('/api/dm/views/reset' + q).status_code == 204
     assert View.objects.get(pk=shared).data == {'title': 'M'} and not View.objects.filter(user=world.b).exists()
     assert boss.patch(f'/api/dm/views/{shared}{q}', {'data': {'title': 'x'}}, format='json').status_code == 200
+
+
+def _tab_answer(resp):
+    body = resp.json() if resp.get('Content-Type', '').startswith('application/json') else resp.content
+    if isinstance(body, dict):
+        body.pop('id', None)  # upstream's error id, different every time
+    return resp.status_code, body
+
+
+@leak
+def test_tab_ids_they_cannot_list_answer_as_missing(world):
+    """A tab id the annotator cannot list gets the same answer as a tab that does not exist, wherever a
+    tab id is accepted; their own tab works, and the manager's own tab works for the manager."""
+    from data_manager.models import View
+
+    b, boss = client_for(world.b, 'session'), client_for(world.manager, 'session')
+    p = world.project.id
+    mine = View.objects.create(project=world.project, user=world.b, data={})
+    managers = View.objects.create(project=world.project, user=world.manager, data={})
+    as_a = View.objects.create(project=world.project, user=world.a, data={})
+    missing = max(mine.id, managers.id, as_a.id) + 1000
+    uses = [
+        lambda c, v: c.get(f'/api/tasks?project={p}&view={v}'),
+        lambda c, v: c.get(f'/api/tasks?view={v}'),
+        lambda c, v: c.get(f'/api/projects/{p}/next/?view={v}'),
+        lambda c, v: c.post(f'/api/dm/actions?id=next_task&project={p}&view={v}', {}, format='json'),
+        lambda c, v: c.post(f'/api/dm/actions?id=next_task&project={p}', {'view': v}, format='json'),
+        lambda c, v: c.get(f'/api/dm/views/{v}?project={p}'),
+    ]
+    for use in uses:
+        expected = _tab_answer(use(b, missing))
+        assert expected[0] == 404, expected
+        for other in (managers.id, as_a.id):
+            assert _tab_answer(use(b, other)) == expected
+        assert use(b, mine.id).status_code == 200
+        assert use(boss, managers.id).status_code == 200
+    resp = b.get(f'/api/tasks?project={p}&view={mine.id}&view={managers.id}')
+    assert _tab_answer(resp) == _tab_answer(b.get(f'/api/tasks?project={p}&view={missing}'))
 
 
 @leak

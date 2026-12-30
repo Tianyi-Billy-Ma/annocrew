@@ -104,6 +104,27 @@ def own_row(ret, task, user):
     return ret
 
 
+REQUEUED = ('Postponed draft queue', 'Skipped queue')  # upstream's queue_info for its two requeues
+
+
+def _requeued(user, prepared_tasks, project):
+    """Upstream's requeue of an annotator's postponed, then skipped (requeue for me) tasks, oldest first,
+    without its "nobody has finished it" condition (task.is_labeled), which would reveal others' work."""
+    done = user.annotations.filter(was_cancelled=False).values('task')
+    queues = [(user.drafts.filter(task__project=project, was_postponed=True), REQUEUED[0])]
+    if project.skip_queue == project.SkipQueue.REQUEUE_FOR_ME:
+        queues.append((user.annotations.filter(project=project, was_cancelled=True), REQUEUED[1]))
+    for rows, queue_info in queues:
+        ids = list(rows.exclude(task__in=done).order_by('updated_at').values_list('task_id', flat=True))
+        tasks = {t.id: t for t in prepared_tasks.filter(pk__in=ids)}
+        task = next((tasks[i] for i in ids if i in tasks), None)
+        if task is not None:
+            if queue_info == REQUEUED[0]:
+                task.allow_postpone = False  # as upstream: a postponed task cannot be postponed again
+            return task, queue_info
+    return None
+
+
 def check():
     """Refuses to run on a Label Studio other than the supported release, or one that lacks what isolation needs."""
     import label_studio
@@ -199,11 +220,17 @@ def apply():
 
     # 6. The labeling queue (next task, Label All Tasks): an annotator works through every task
     #    assigned to them, even one others already finished. This is upstream's own manual-assignment
-    #    mode (assigned_flag), which no Community caller turns on.
+    #    mode (assigned_flag), which no Community caller turns on. Their postponed and skipped tasks
+    #    come back whether or not someone else finished them (_requeued).
     get_next_task = next_task_functions.get_next_task
 
     def get_next_task_assigned(user, prepared_tasks, project, dm_queue, assigned_flag=None):
-        return get_next_task(user, prepared_tasks, project, dm_queue, True if is_annotator(user) else assigned_flag)
+        if not is_annotator(user):
+            return get_next_task(user, prepared_tasks, project, dm_queue, assigned_flag)
+        task, queue_info = get_next_task(user, prepared_tasks, project, dm_queue, True)
+        if task is None or queue_info in REQUEUED:  # nothing fresh left: upstream went on to the requeues
+            task, queue_info = _requeued(user, prepared_tasks, project) or (task, queue_info)
+        return task, queue_info
 
     for module in NEXT_TASK_USERS:
         module.get_next_task = get_next_task_assigned

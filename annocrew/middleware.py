@@ -183,6 +183,34 @@ def _check_work(request, user, kind, kwargs):
     return None
 
 
+NO_TAB = 2147483647  # the largest id an integer key holds: a tab that never exists
+
+
+def _tab_id(value):
+    try:
+        return int(value) > 0  # upstream reads 0 or less as "no tab"
+    except (TypeError, ValueError):
+        return False
+
+
+def _hide_tabs(request, user):
+    """A tab id the annotator cannot list becomes one that does not exist, wherever it is passed (query
+    or JSON body), so upstream answers exactly as for a missing tab and does not reveal that it exists."""
+    from data_manager.models import View
+
+    if not any(_tab_id(v) for v in request.GET.getlist('view')) and b'"view"' not in request.body:
+        return
+    listed = {str(i) for i in View.objects.filter(user=user, project__organization=user.active_organization).values_list('id', flat=True)}
+    if any(_tab_id(v) and v not in listed for v in request.GET.getlist('view')):
+        request.GET = request.GET.copy()
+        request.GET.setlist('view', [str(NO_TAB)])
+    body = _json_body(request)
+    if body and _tab_id(body.get('view')) and str(body['view']) not in listed:
+        body['view'] = NO_TAB
+        request._body = json.dumps(body).encode()
+        request.META['CONTENT_LENGTH'] = str(len(request._body))
+
+
 def _check_tab(request, user, kwargs, body):
     """A tab is created in, and stays in, a project of the annotator's organization; it is always theirs."""
     from data_manager.models import View
@@ -253,6 +281,7 @@ class AnnotatorGate:
             name = 'users.api.UserAPI.list'  # the Data Manager reads it for avatars; answered with only themselves
         if request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
+        _hide_tabs(request, user)
         if request.method not in READ:
             body = _json_body(request)
             # the view reads the project from the query, a serializer may read it from the body: they must agree
