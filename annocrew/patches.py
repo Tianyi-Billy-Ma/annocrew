@@ -1,12 +1,15 @@
 """The only upstream code annocrew replaces (wraps, calling the original). Counted in the README.
 
-Upstream has no per-user hook at these five points, so an annotator would otherwise see tasks
-assigned to others, or other annotators' work on a task they share.
+Upstream has no per-user hook at these six points, so an annotator would otherwise see tasks
+assigned to others, or other annotators' work on a task they share, or miss tasks assigned to them.
 """
 
 import inspect
 import re
 
+import data_manager.actions.next_task as next_task_action
+import projects.api
+import projects.functions.next_task as next_task_functions
 from data_manager.api import TaskPagination
 from data_manager.managers import PreparedTaskManager
 from data_manager.prepare_params import Filters
@@ -22,7 +25,10 @@ TARGETS = [
     (TaskPagination, 'paginate_totals_queryset'),
     (AnnotationsListAPI, 'get_queryset'),
     (AnnotationDraftListAPI, 'get_queryset'),
+    (next_task_functions, 'get_next_task'),
 ]
+# modules that imported get_next_task by name, so the wrapper is bound there too
+NEXT_TASK_USERS = (next_task_functions, projects.api, next_task_action)
 
 # Data Manager fields an annotator may filter and sort by: task data and predictions, never fields
 # computed from other people's annotations (filtering on those would reveal them).
@@ -65,6 +71,26 @@ def _user(request):
 def _author(annotation):
     by = annotation.get('completed_by')
     return by.get('id') if isinstance(by, dict) else by
+
+
+def own_row(ret, task, user):
+    """A serialized task as annotator `user` may see it: listed fields only, and only their own work.
+    Used for Data Manager rows (patch 2) and the next-task responses (middleware)."""
+    for key, value in ret.items():
+        if key not in TASK_FIELDS:  # blank, keeping the type: the front end maps over lists
+            ret[key] = type(value)() if isinstance(value, (list, dict, str, int, float)) else None
+    # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
+    own = list(task.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
+    if 'annotations' in ret:
+        ret['annotations'] = [a for a in ret['annotations'] if _author(a) == user.id]
+    if 'annotators' in ret:
+        ret['annotators'] = [a for a in ret['annotators'] if (a.get('user_id') if isinstance(a, dict) else a) == user.id]
+    if 'draft_exists' in ret:
+        ret['draft_exists'] = task.drafts.filter(user=user).exists()
+    ret['total_annotations'] = own.count(False)
+    ret['cancelled_annotations'] = own.count(True)
+    ret['is_labeled'] = False in own
+    return ret
 
 
 def check():
@@ -119,21 +145,7 @@ def apply():
         user = _user(self.context.get('request'))
         if not is_annotator(user):
             return ret
-        for key, value in ret.items():
-            if key not in TASK_FIELDS:  # blank, keeping the type: the front end maps over lists
-                ret[key] = type(value)() if isinstance(value, (list, dict, str, int, float)) else None
-        # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
-        own = list(obj.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
-        if 'annotations' in ret:
-            ret['annotations'] = [a for a in ret['annotations'] if _author(a) == user.id]
-        if 'annotators' in ret:
-            ret['annotators'] = [a for a in ret['annotators'] if (a.get('user_id') if isinstance(a, dict) else a) == user.id]
-        if 'draft_exists' in ret:
-            ret['draft_exists'] = obj.drafts.filter(user=user).exists()
-        ret['total_annotations'] = own.count(False)
-        ret['cancelled_annotations'] = own.count(True)
-        ret['is_labeled'] = False in own
-        return ret
+        return own_row(ret, obj, user)
 
     DataManagerTaskSerializer.to_representation = to_representation_own
 
@@ -163,3 +175,14 @@ def apply():
 
     AnnotationsListAPI.get_queryset = own_only(AnnotationsListAPI.get_queryset, 'completed_by')
     AnnotationDraftListAPI.get_queryset = own_only(AnnotationDraftListAPI.get_queryset, 'user')
+
+    # 6. The labeling queue (next task, Label All Tasks): an annotator works through every task
+    #    assigned to them, even one others already finished. This is upstream's own manual-assignment
+    #    mode (assigned_flag), which no Community caller turns on.
+    get_next_task = next_task_functions.get_next_task
+
+    def get_next_task_assigned(user, prepared_tasks, project, dm_queue, assigned_flag=None):
+        return get_next_task(user, prepared_tasks, project, dm_queue, True if is_annotator(user) else assigned_flag)
+
+    for module in NEXT_TASK_USERS:
+        module.get_next_task = get_next_task_assigned

@@ -23,7 +23,9 @@ class AnnotationMixin(UpstreamAnnotationMixin):
 
 
 def check_action_permission(user, action, project):
-    # Data Manager bulk actions (delete, relabel, predictions, ...) are for managers only
+    # Data Manager bulk actions (delete, relabel, predictions, ...) are for managers only; annotators
+    # get only next_task (Label All Tasks), which picks from their assigned tasks
     from data_manager.actions import check_action_permission as upstream  # imports tasks.models
 
-    return not is_annotator(user) and upstream(user, action, project)
+    allowed = action.get('id') == 'next_task' if is_annotator(user) else True
+    return allowed and upstream(user, action, project)

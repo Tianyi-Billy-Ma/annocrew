@@ -33,7 +33,7 @@ ANNOTATOR_VIEWS = {
     'tasks.api.AnnotationDraftAPI': WRITE,
     'data_manager.api.ProjectColumnsAPI': READ,
     'data_manager.api.ProjectStateAPI': READ,
-    'data_manager.api.ProjectActionsAPI': READ,
+    'data_manager.api.ProjectActionsAPI': READ | {'POST'},  # POST: only the next_task action (Label All Tasks)
     'data_manager.api.ViewAPI': READ,
     'ml.api.MLBackendListAPI': READ,
     'labels_manager.api.LabelLinkAPI': READ,  # the labeling screen reads the project's label library
@@ -73,6 +73,7 @@ WORK_VIEWS = {
 # Response fields an annotator does not get (organization: the invite token and member ids)
 ORGANIZATION_FIELDS = {'id', 'title', 'created_at', 'updated_at'}
 PROJECT_SECRETS = {'task_data_login', 'task_data_password'}
+NEXT_TASK_VIEWS = {'projects.api.ProjectNextTaskAPI', 'data_manager.api.ProjectActionsAPI'}
 
 
 def _api_user(request):
@@ -157,6 +158,14 @@ def _check_work(request, user, kind, kwargs):
 
 
 def _strip(data, view, user):
+    """The response as the annotator may see it; None when it must not be sent at all."""
+    if view in NEXT_TASK_VIEWS:
+        from tasks.models import Task
+
+        from annocrew.patches import own_row
+
+        task = Task.objects.filter(pk=data.get('id'), annocrew_assignments__user=user).first() if isinstance(data, dict) else None
+        return None if task is None else own_row(data, task, user)
     if view == 'users.api.UserAPI':  # the member list, reduced to the annotator themselves
         return [u for u in data if isinstance(u, dict) and u.get('id') == user.id] if isinstance(data, list) else []
     if view == 'organizations.api.OrganizationAPI' and isinstance(data, dict):
@@ -176,7 +185,10 @@ class AnnotatorGate:
         response = self.get_response(request)
         view = getattr(request, '_annocrew_strip', None)
         if view and response.status_code == 200 and response.get('Content-Type', '').startswith('application/json'):
-            response.content = json.dumps(_strip(json.loads(response.content), view, request._annocrew_user))
+            data = _strip(json.loads(response.content), view, request._annocrew_user)
+            if data is None:
+                return _forbidden('task not assigned to you')
+            response.content = json.dumps(data)
         return response
 
     def process_view(self, request, view_func, view_args, view_kwargs):
@@ -191,17 +203,30 @@ class AnnotatorGate:
         if name == 'data_manager.api.ViewAPI' and request.method == 'POST' and getattr(view_func, 'actions', {}).get('post') == 'create':
             # the Data Manager creates the first tab itself; tabs are shared, so only when there is none yet
             from data_manager.models import View
+            from projects.models import Project
 
-            project = request.GET.get('project')
-            return None if project and not View.objects.filter(project_id=project).exists() else _forbidden()
+            project, body = request.GET.get('project'), _json_body(request) or {}
+            if not project or str(body.get('project')) != project:  # the tab goes to the body's project
+                return _forbidden('"project" must be the open project')
+            mine = Project.objects.filter(pk=project, organization=user.active_organization).exists()
+            return None if mine and not View.objects.filter(project_id=project).exists() else _forbidden()
         if name == 'users.api.UserAPI' and request.method == 'GET' and 'pk' not in view_kwargs:
             name = 'users.api.UserAPI.list'  # the Data Manager reads it for avatars; answered with only themselves
         if request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
+        if request.method not in READ:
+            body = _json_body(request)
+            # the view reads the project from the query, a serializer may read it from the body: they must agree
+            if body and 'project' in body and 'project' in request.GET and str(body['project']) != request.GET['project']:
+                return _forbidden('"project" differs from the open project')
+        if name == 'data_manager.api.ProjectActionsAPI' and request.method == 'POST':
+            if request.GET.getlist('id') != ['next_task'] or body is None or body.get('id', 'next_task') != 'next_task':
+                return _forbidden('only the next_task action is open to annotators')
+            request._annocrew_strip, request._annocrew_user = name, user
         if name in WORK_VIEWS:
             return _check_work(request, user, WORK_VIEWS[name], view_kwargs)
         if name in ('organizations.api.OrganizationAPI', 'projects.api.ProjectAPI', 'projects.api.ProjectListAPI',
-                    'users.api.UserAPI.list'):  # fmt: skip
+                    'users.api.UserAPI.list', 'projects.api.ProjectNextTaskAPI'):  # fmt: skip
             request._annocrew_strip, request._annocrew_user = name.removesuffix('.list'), user
         from tasks.models import Task
 

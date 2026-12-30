@@ -99,16 +99,70 @@ def test_data_manager_filters_cannot_probe_others_work(world, b, column):
     assert ids == world.b_ids  # the filter is ignored for annotators, so it reveals nothing
 
 
+def _queue(b, world, take):
+    """Walk an annotator's labeling queue to its end, submitting each task; returns the task bodies."""
+    from tasks.models import Task
+
+    # A's work on the shared task, which must not show in B's copy of it
+    Task.objects.filter(pk=world.t_ab.pk).update(updated_by=world.a, total_annotations=1)
+    bodies = []
+    for _ in range(5):
+        resp = take()
+        if resp.status_code == 404:
+            break
+        assert resp.status_code == 200, resp.content
+        bodies.append(resp.json())
+        b.post(f'/api/tasks/{resp.json()["id"]}/annotations/', {'result': RESULT}, format='json')
+    assert resp.status_code == 404
+    return bodies
+
+
 @leak
 def test_next_task(world, b):
-    seen = set()
-    for _ in range(4):
-        resp = b.get(f'/api/projects/{world.project.id}/next/')
-        if resp.status_code != 200:
-            break
-        seen.add(resp.json()['id'])
-        b.post(f'/api/tasks/{resp.json()["id"]}/annotations/', {'result': RESULT}, format='json')
-    assert seen and seen <= world.b_ids
+    bodies = _queue(b, world, lambda: b.get(f'/api/projects/{world.project.id}/next/'))
+    assert {t['id'] for t in bodies} == world.b_ids
+    shared = next(t for t in bodies if t['id'] == world.t_ab.id)
+    assert shared['updated_by'] == [] and shared['total_annotations'] == 0
+    assert shared['annotations'] == [] and shared['drafts'] == []
+
+
+@leak
+def test_label_all_tasks(world, b):
+    """The Data Manager's Label All Tasks button: POST /api/dm/actions?id=next_task."""
+    url = f'/api/dm/actions?id=next_task&project={world.project.id}'
+    bodies = _queue(b, world, lambda: b.post(url, {}, format='json'))
+    assert {t['id'] for t in bodies} == world.b_ids
+    shared = next(t for t in bodies if t['id'] == world.t_ab.id)
+    assert shared['updated_by'] == [] and shared['total_annotations'] == 0 and shared['annotations'] == []
+
+
+@leak
+@pytest.mark.parametrize('query, body', [
+    ('id=delete_tasks', {}),
+    ('id=next_task&id=delete_tasks', {}),
+    ('id=delete_tasks&id=next_task', {}),
+    ('id=next_task', {'id': 'delete_tasks'}),
+    ('', {'id': 'delete_tasks'}),
+    ('id=next_task', {'project': 'P2'}),
+])  # fmt: skip
+def test_other_actions_stay_closed(world, b, query, body):
+    body = {**body, 'selectedItems': {'all': True, 'excluded': []}}
+    if body.get('project') == 'P2':
+        body['project'] = world.p2.id
+    resp = b.post(f'/api/dm/actions?{query}&project={world.project.id}', body, format='json')
+    assert resp.status_code == 403, resp.content
+    assert world.project.tasks.count() == 4
+    boss = client_for(world.manager, 'session')
+    resp = boss.post(f'/api/dm/actions?id=delete_tasks&project={world.project.id}', body, format='json')
+    assert resp.status_code == 200 and world.project.tasks.count() == 0
+
+
+@leak
+def test_queue_includes_shared_tasks_others_finished(world, b):
+    """With one annotation per task (upstream's default), B still gets the shared task A already finished."""
+    assert world.project.maximum_annotations == 1
+    bodies = _queue(b, world, lambda: b.get(f'/api/projects/{world.project.id}/next/'))
+    assert world.t_ab.id in {t['id'] for t in bodies}
 
 
 # --- annotations, drafts, predictions --------------------------------------------------------
@@ -245,6 +299,14 @@ def test_drafts(world, b, owner):
 
 
 @leak
+def test_convert_annotation_to_draft(world, b, owner):
+    assert b.post(f'/api/annotations/{world.ann_a.id}/convert-to-draft', {}, format='json').status_code == 403
+    assert world.t_a.annotations.count() == 1
+    assert owner.post(f'/api/annotations/{world.ann_a.id}/convert-to-draft', {}, format='json').status_code == 201
+    assert world.t_a.annotations.count() == 0
+
+
+@leak
 def test_predictions(world, b, boss):
     for url in (f'/api/predictions/{world.pred_a.id}/', f'/api/predictions/?task={world.t_a.id}',
                 f'/api/predictions/?project={world.project.id}'):  # fmt: skip
@@ -360,6 +422,19 @@ def test_data_manager_tabs(world):
     assert resp.status_code == 201
     assert b.post(url, {'project': world.project.id, 'data': {}}, format='json').status_code == 403
     assert b.patch(f'/api/dm/views/{resp.json()["id"]}?project={world.project.id}', {'data': {}}, format='json').status_code == 403
+
+
+@leak
+def test_data_manager_tab_cannot_be_planted_in_another_project(world):
+    """The tab is created in the project the body names; the query only says which project is open."""
+    from data_manager.models import View
+
+    b = client_for(world.b, 'session')
+    resp = b.post(f'/api/dm/views?project={world.project.id}', {'project': world.p2.id, 'data': {}}, format='json')
+    assert resp.status_code == 403, resp.content
+    assert not View.objects.exists()
+    resp = b.post(f'/api/dm/views?project={world.project.id}', {'project': world.project.id, 'data': {}}, format='json')
+    assert resp.status_code == 201 and View.objects.get().project_id == world.project.id
 
 
 # --- every other API route -------------------------------------------------------------------
