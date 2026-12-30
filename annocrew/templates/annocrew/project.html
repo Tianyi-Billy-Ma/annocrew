@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ project.title }} <span class="muted">· assign &amp; progress</span></h1>
 <p><a href="/projects/{{ project.id }}/data">Open in Label Studio</a> · <a href="/annocrew/projects/{{ project.id }}/agreement/">Agreement</a></p>
-{% if message %}<div class="msg">{{ message }}</div>{% endif %}
+{% if message %}<div class="{% if error %}warn{% else %}msg{% endif %}">{{ message }}</div>{% endif %}
 
 <h2>Progress</h2>
 <table>

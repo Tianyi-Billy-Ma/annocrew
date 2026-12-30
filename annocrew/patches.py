@@ -1,17 +1,28 @@
 """The only upstream code annocrew replaces (wraps, calling the original). Counted in the README.
 
-Upstream has no per-user hook at these three points, so an annotator would otherwise see tasks
+Upstream has no per-user hook at these five points, so an annotator would otherwise see tasks
 assigned to others, or other annotators' work on a task they share.
 """
 
+import inspect
 import re
 
 from data_manager.api import TaskPagination
 from data_manager.managers import PreparedTaskManager
 from data_manager.prepare_params import Filters
 from data_manager.serializers import DataManagerTaskSerializer
+from django.core.exceptions import ImproperlyConfigured
+from tasks.api import AnnotationDraftListAPI, AnnotationsListAPI
 
 from annocrew.roles import is_annotator, visible_tasks
+
+TARGETS = [
+    (PreparedTaskManager, 'only_filtered'),
+    (DataManagerTaskSerializer, 'to_representation'),
+    (TaskPagination, 'paginate_totals_queryset'),
+    (AnnotationsListAPI, 'get_queryset'),
+    (AnnotationDraftListAPI, 'get_queryset'),
+]
 
 # Data Manager fields an annotator may filter and sort by: task data and predictions, never fields
 # computed from other people's annotations (filtering on those would reveal them).
@@ -19,8 +30,15 @@ _SAFE_FIELDS = {
     'id', 'inner_id', 'created_at', 'file_upload', 'storage_filename',
     'total_predictions', 'predictions_score', 'predictions_results', 'predictions_model_versions',
 }  # fmt: skip
-# Row fields computed from every annotator's work; an annotator gets them blanked.
-_OTHERS_WORK = ('annotations_results', 'annotations_ids', 'avg_lead_time', 'completed_at', 'agreement')
+# Task fields an annotator gets (own work only where it is work). Every other field is blanked, so
+# fields upstream adds later stay closed until they are reviewed and listed here.
+TASK_FIELDS = (
+    'id', 'inner_id', 'data', 'meta', 'created_at', 'updated_at', 'project', 'file_upload', 'storage_filename',
+    'overlap', 'queue', 'unique_lock_id', 'predictions', 'total_predictions', 'predictions_results',
+    'predictions_score', 'predictions_model_versions',
+    # recomputed or filtered below to the annotator's own work:
+    'annotations', 'drafts', 'annotators', 'total_annotations', 'cancelled_annotations', 'is_labeled', 'draft_exists',
+)  # fmt: skip
 _KEEP = ('project', 'view_data', 'request')
 
 
@@ -49,9 +67,31 @@ def _author(annotation):
     return by.get('id') if isinstance(by, dict) else by
 
 
+def check():
+    """Refuses to run on a Label Studio that lacks what isolation needs (whatever its version says)."""
+    from data_manager import actions
+    from tasks.models import Annotation, Task
+
+    from annocrew import mixins
+
+    missing = [f'{c.__module__}.{c.__name__}.{a}' for c, a in TARGETS if not callable(getattr(c, a, None))]
+    if not issubclass(Task, mixins.TaskMixin):
+        missing.append('settings.TASK_MIXIN (tasks.models.Task does not use it)')
+    if not issubclass(Annotation, mixins.AnnotationMixin):
+        missing.append('settings.ANNOTATION_MIXIN (tasks.models.Annotation does not use it)')
+    if 'DATA_MANAGER_CHECK_ACTION_PERMISSION' not in inspect.getsource(actions):
+        missing.append('settings.DATA_MANAGER_CHECK_ACTION_PERMISSION (data_manager.actions does not read it)')
+    if missing:
+        raise ImproperlyConfigured(
+            'annocrew cannot isolate annotators on this Label Studio; missing: ' + ', '.join(missing)
+            + '. Supported: label-studio 1.23.2 (see README).'
+        )
+
+
 def apply():
     if getattr(PreparedTaskManager.only_filtered, '_annocrew', False):
         return
+    check()
 
     # 1. The Data Manager list, its counts, next task, label stream history, bulk actions and tab
     #    exports all start from only_filtered: keep only the annotator's assigned tasks.
@@ -79,19 +119,20 @@ def apply():
         user = _user(self.context.get('request'))
         if not is_annotator(user):
             return ret
-        # shortcut: one query per row (pages are at most 100 rows); fine for the Data Manager page
+        for key in ret:
+            if key not in TASK_FIELDS:
+                ret[key] = None
+        # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
         own = list(obj.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
         if 'annotations' in ret:
             ret['annotations'] = [a for a in ret['annotations'] if _author(a) == user.id]
         if 'annotators' in ret:
             ret['annotators'] = [a for a in ret['annotators'] if (a.get('user_id') if isinstance(a, dict) else a) == user.id]
+        if 'draft_exists' in ret:
+            ret['draft_exists'] = obj.drafts.filter(user=user).exists()
         ret['total_annotations'] = own.count(False)
         ret['cancelled_annotations'] = own.count(True)
         ret['is_labeled'] = False in own
-        ret['updated_by'] = []
-        for key in _OTHERS_WORK:
-            if key in ret:
-                ret[key] = None
         return ret
 
     DataManagerTaskSerializer.to_representation = to_representation_own
@@ -110,3 +151,15 @@ def apply():
         return result
 
     TaskPagination.paginate_totals_queryset = paginate_totals_own
+
+    # 4, 5. The annotation and draft lists of a task: only the annotator's own. (The middleware already
+    #    refuses tasks not assigned to them; on a shared task upstream 1.23 lists everyone's.)
+    def own_only(get_queryset, author):
+        def get_own_queryset(self):
+            queryset = get_queryset(self)
+            return queryset.filter(**{author: self.request.user}) if is_annotator(self.request.user) else queryset
+
+        return get_own_queryset
+
+    AnnotationsListAPI.get_queryset = own_only(AnnotationsListAPI.get_queryset, 'completed_by')
+    AnnotationDraftListAPI.get_queryset = own_only(AnnotationDraftListAPI.get_queryset, 'user')

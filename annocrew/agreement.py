@@ -5,11 +5,9 @@ nominal) and text spans / rectangles (pairwise F1 at an IoU threshold, same labe
 Anything else is reported as not supported instead of producing a number.
 """
 
+import math
 from collections import Counter, defaultdict
 from itertools import combinations
-
-SPAN_TYPES = {'labels', 'hypertextlabels'}
-RECT_TYPES = {'rectanglelabels'}
 
 
 # --- metrics on plain data ---------------------------------------------------------------------
@@ -96,92 +94,147 @@ def f1(tp, fp, fn):
 
 
 # --- from Label Studio results -------------------------------------------------------------------
+# Stored results are untrusted (any annotator can send any JSON): every value is checked, and an
+# annotation that cannot be read is skipped for that control and listed, never fatal.
+
+SUPPORTED = {'choices', 'labels', 'rectanglelabels'}
 
 
-def _region(item):
-    v = item.get('value', {})
-    labels = v.get(item['type']) or []
-    if item['type'] in SPAN_TYPES:
-        if 'start' not in v or 'end' not in v or not isinstance(v['start'], int):
-            return None  # hypertext spans use xpath offsets: not supported
-        return [(label, (v['start'], v['end'])) for label in labels]
-    # shortcut: rotation is ignored; rotated boxes are reported as not supported below
-    return [(label, (v['x'], v['y'], v['width'], v['height'])) for label in labels]
+class _Bad(Exception):
+    pass
 
 
-def compute(annotations, iou_threshold=0.5):
-    """`annotations`: iterable of (task_id, annotator, result list); a later entry for the same
-    task and annotator replaces an earlier one. Returns one dict per control (from_name)."""
+class _Unsupported(Exception):
+    pass
+
+
+def controls_from_config(label_config):
+    """{control name: kind} from a label config. kind is the tag name in lower case, or
+    'choices-multiple' for a Choices tag that allows more than one choice."""
+    from defusedxml.ElementTree import fromstring
+
+    try:
+        root = fromstring(label_config or '<View/>')
+    except Exception:
+        return {}
+    controls = {}
+    for el in root.iter():
+        if el.get('name') and el.get('toName'):
+            kind = el.tag.lower()
+            if kind == 'choices' and el.get('choice') == 'multiple':
+                kind = 'choices-multiple'
+            controls[el.get('name')] = kind
+    return controls
+
+
+def _number(v, what):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        raise _Bad(f'{what} is not a finite number')
+    return v
+
+
+def _labels(value, key):
+    labels = value.get(key)
+    if not isinstance(labels, list) or not labels or not all(isinstance(x, str) for x in labels):
+        raise _Bad(f'"{key}" is not a list of label names')
+    return labels
+
+
+def _value(item, kind):
+    if item.get('type') != kind:
+        raise _Bad(f'result type {item.get("type")!r} does not match the "{kind}" control')
+    value = item.get('value')
+    if not isinstance(value, dict):
+        raise _Bad('"value" is not an object')
+    return value
+
+
+def _parse(kind, items):
+    """One annotator's results for one control -> a label (choices; None = no answer) or a list
+    of (label, geometry) regions."""
+    if kind == 'choices':
+        picked = []
+        for item in items:
+            choices = _value(item, kind).get('choices')
+            if not isinstance(choices, list) or not all(isinstance(c, str) for c in choices):
+                raise _Bad('"choices" is not a list of label names')
+            picked += choices
+        if len(picked) > 1:
+            raise _Bad('more than one choice in a single-choice control')
+        return picked[0] if picked else None
+    regions = []
+    for item in items:
+        v = _value(item, kind)
+        if kind == 'labels':
+            start, end = _number(v.get('start'), '"start"'), _number(v.get('end'), '"end"')
+            if end < start:
+                raise _Bad('"end" is before "start"')
+            regions += [(label, (start, end)) for label in _labels(v, kind)]
+        else:
+            x, y = _number(v.get('x'), '"x"'), _number(v.get('y'), '"y"')
+            w, h = _number(v.get('width'), '"width"'), _number(v.get('height'), '"height"')
+            if w < 0 or h < 0:
+                raise _Bad('negative width or height')
+            if _number(v.get('rotation', 0), '"rotation"'):
+                raise _Unsupported('rotated rectangles are not supported')
+            regions += [(label, (x, y, w, h)) for label in _labels(v, kind)]
+    return regions
+
+
+def compute(annotations, controls, iou_threshold=0.5):
+    """`annotations`: iterable of (task_id, annotator, result list); a later entry for the same task
+    and annotator replaces an earlier one. `controls`: {name: kind}, from controls_from_config.
+    Returns one report per control. Results for names not in `controls` are ignored."""
     latest = {}
     for task_id, who, result in annotations:
-        latest[task_id, who] = result or []
+        latest[task_id, who] = result
 
-    controls = defaultdict(lambda: {'type': None, 'values': {}, 'unsupported': None})
+    reports = {name: {'control': name, 'type': kind, 'supported': kind in SUPPORTED, 'reason': None, 'metric': None,
+                      'overall': {}, 'pairs': [], 'labels': [], 'skipped': []}
+               for name, kind in sorted(controls.items())}  # fmt: skip
+    values = {name: {} for name in reports}
     for (task_id, who), result in latest.items():
-        seen = defaultdict(list)
-        for item in result:
-            if not isinstance(item, dict) or 'from_name' not in item or 'type' not in item:
+        items = defaultdict(list)
+        for item in result if isinstance(result, list) else ():
+            if isinstance(item, dict) and isinstance(item.get('from_name'), str) and item['from_name'] in reports:
+                items[item['from_name']].append(item)
+        for name, report in reports.items():
+            if not report['supported']:
                 continue
-            seen[item['from_name']].append(item)
-        for name, items in seen.items():
-            c = controls[name]
-            kind = items[0]['type']
-            if c['type'] not in (None, kind):
-                c['unsupported'] = 'mixed result types'
-            c['type'] = kind
-            c['values'][task_id, who] = items
+            try:
+                if not isinstance(result, list):
+                    raise _Bad('the result is not a list')
+                value = _parse(report['type'], items[name])
+            except _Bad as e:
+                report['skipped'].append({'task': task_id, 'annotator': who, 'problem': str(e)})
+                continue
+            except _Unsupported as e:
+                report.update(supported=False, reason=str(e))
+                continue
+            if value is not None:  # for spans and boxes [] counts: "nothing here", not "missing"
+                values[name][task_id, who] = value
 
-    annotated = defaultdict(set)
-    for task_id, who in latest:
-        annotated[task_id].add(who)
-    return [_control_report(name, c, iou_threshold, annotated) for name, c in sorted(controls.items())]
+    for name, report in reports.items():
+        if report['supported']:
+            _control_report(report, values[name], iou_threshold)
+        elif report['reason'] is None:
+            kind = report['type']
+            report['reason'] = ('multiple-choice controls are not supported (only single-choice)' if kind == 'choices-multiple'
+                                else f'"{kind}" controls are not supported')  # fmt: skip
+    return list(reports.values())
 
 
-def _control_report(name, c, threshold, annotated):
-    kind = c['type']
-    report = {'control': name, 'type': kind, 'supported': False, 'reason': None, 'metric': None,
-              'overall': {}, 'pairs': [], 'labels': []}  # fmt: skip
-    if c['unsupported']:
-        report['reason'] = c['unsupported']
-        return report
+def _control_report(report, values, threshold):
     by_task = defaultdict(dict)
-    for (task_id, who), items in c['values'].items():
-        by_task[task_id][who] = items
-    annotators = sorted({who for (_, who) in c['values']}, key=str)
-
-    if kind == 'choices':
-        values = {}
-        for key, items in c['values'].items():
-            choices = [ch for item in items for ch in item.get('value', {}).get('choices', [])]
-            if len(choices) != 1:
-                report['reason'] = 'multiple choices per item (only single-choice is supported)'
-                return report
-            values[key] = choices[0]
-        report.update(supported=True, metric='kappa')
+    for (task_id, who), value in values.items():
+        by_task[task_id][who] = value
+    annotators = sorted({who for (_, who) in values}, key=str)
+    if report['type'] == 'choices':
+        report['metric'] = 'kappa'
         return _choices_report(report, values, by_task, annotators)
-
-    if kind in SPAN_TYPES | RECT_TYPES:
-        regions = {}
-        for key, items in c['values'].items():
-            if kind in RECT_TYPES and any(item.get('value', {}).get('rotation', 0) for item in items):
-                report['reason'] = 'rotated rectangles are not supported'
-                return report
-            found = [_region(item) for item in items]
-            if any(r is None for r in found):
-                report['reason'] = 'spans without character offsets are not supported'
-                return report
-            regions[key] = [r for rs in found for r in rs]
-        # a submitted annotation without regions for this control means "nothing here", not "missing"
-        for task_id in list(by_task):
-            for who in annotated[task_id] - set(by_task[task_id]):
-                by_task[task_id][who] = []
-                regions[task_id, who] = []
-        report.update(supported=True, metric='f1')
-        iou = span_iou if kind in SPAN_TYPES else rect_iou
-        return _regions_report(report, regions, by_task, annotators, iou, threshold)
-
-    report['reason'] = f'"{kind}" results are not supported'
-    return report
+    report['metric'] = 'f1'
+    iou = span_iou if report['type'] == 'labels' else rect_iou
+    return _regions_report(report, values, by_task, annotators, iou, threshold)
 
 
 def _pairs_of(by_task, a, b):
@@ -247,11 +300,19 @@ def _regions_report(report, regions, by_task, annotators, iou, threshold):
 
 
 def project_annotations(project):
-    """(task_id, annotator email, result) for the project's submitted, non-skipped annotations."""
+    """(task_id, annotator email, result) for the project's submitted, non-skipped annotations by
+    annotators assigned to the task: the same work the progress page counts and its authors see."""
+    from django.db.models import F
     from tasks.models import Annotation
 
-    rows = Annotation.objects.filter(project=project, was_cancelled=False, completed_by__isnull=False)
+    rows = Annotation.objects.filter(
+        project=project, was_cancelled=False, task__annocrew_assignments__user_id=F('completed_by_id')
+    )
     return rows.order_by('id').values_list('task_id', 'completed_by__email', 'result')
+
+
+def project_report(project, iou_threshold=0.5):
+    return compute(project_annotations(project), controls_from_config(project.label_config), iou_threshold)
 
 
 CSV_HEADER = ['control', 'type', 'scope', 'annotator_a', 'annotator_b', 'label', 'n', 'metric', 'value', 'note']
@@ -260,6 +321,8 @@ CSV_HEADER = ['control', 'type', 'scope', 'annotator_a', 'annotator_b', 'label',
 def csv_rows(reports):
     for r in reports:
         base = [r['control'], r['type']]
+        for x in r.get('skipped', []):
+            yield base + ['skipped', x['annotator'], '', '', '', '', '', f'task {x["task"]}: {x["problem"]}']
         if not r['supported'] or not r['overall']:
             yield base + ['project', '', '', '', '', '', '', r['reason']]
             continue

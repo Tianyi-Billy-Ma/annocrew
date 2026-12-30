@@ -9,7 +9,8 @@ from sklearn.metrics import cohen_kappa_score
 
 from annocrew.agreement import (
     cohen_kappa,
-    compute,
+    controls_from_config,
+    csv_rows,
     f1,
     krippendorff_alpha_nominal,
     match_counts,
@@ -17,6 +18,15 @@ from annocrew.agreement import (
     rect_iou,
     span_iou,
 )
+from annocrew.agreement import compute as _compute
+
+CONTROLS = {'sentiment': 'choices', 's': 'choices', 'ner': 'labels', 'box': 'rectanglelabels', 'note': 'textarea'}
+
+
+def compute(rows, controls=CONTROLS, **kw):
+    return _compute(rows, controls, **kw)
+
+
 
 
 def test_kappa_worked_example():
@@ -126,9 +136,85 @@ def test_compute_one_annotator_and_unsupported():
     assert reports['sentiment']['supported'] and reports['sentiment']['overall'] == {}
     assert 'two annotators' in reports['sentiment']['reason']
     assert not reports['note']['supported'] and 'not supported' in reports['note']['reason']
-    multi = [(1, 'a', [{'from_name': 's', 'type': 'choices', 'value': {'choices': ['x', 'y']}}]),
-             (1, 'b', [choice('x', 's')])]  # fmt: skip
-    assert not by_control(compute(multi))['s']['supported']
+
+
+
+def test_control_types_come_from_the_label_config():
+    config = '''<View><Text name="text" value="$text"/>
+      <Choices name="one" toName="text"><Choice value="x"/><Choice value="y"/></Choices>
+      <Choices name="many" toName="text" choice="multiple"><Choice value="x"/><Choice value="y"/></Choices>
+      <Labels name="ner" toName="text"><Label value="PER"/></Labels>
+      <TextArea name="note" toName="text"/></View>'''
+    controls = controls_from_config(config)
+    assert controls == {'one': 'choices', 'many': 'choices-multiple', 'ner': 'labels', 'note': 'textarea'}
+    # everyone picks exactly one label in a multiple-choice control: still not single-choice, so no kappa
+    rows = [(1, w, [choice('x', 'many'), choice('x', 'one')]) for w in 'ab'] + [(2, 'a', [choice('y', 'one')])]
+    reports = by_control(compute(rows, controls))
+    assert not reports['many']['supported'] and 'multiple-choice' in reports['many']['reason']
+    # an empty choice list is "no answer" for that annotator, not a reason to drop the control
+    rows.append((2, 'b', [{'from_name': 'one', 'type': 'choices', 'value': {'choices': []}}]))
+    one = by_control(compute(rows, controls))['one']
+    assert one['supported'] and one['overall']['n_tasks'] == 1 and one['pairs'][0]['n'] == 1
+    # a nobody-drew span control is still listed, with nothing to compare
+    assert by_control(compute(rows, controls))['ner']['overall'].get('f1') is None
+
+
+def test_two_choices_in_a_single_choice_control_is_skipped_and_reported():
+    rows = [(1, 'a', [{'from_name': 's', 'type': 'choices', 'value': {'choices': ['x', 'y']}}]),
+            (1, 'b', [choice('x', 's')]), (2, 'a', [choice('x', 's')]), (2, 'b', [choice('x', 's')])]  # fmt: skip
+    s = by_control(compute(rows))['s']
+    assert s['supported'] and s['overall']['n_tasks'] == 1
+    assert [(x['task'], x['annotator']) for x in s['skipped']] == [(1, 'a')]
+
+
+def test_an_annotator_who_draws_nothing_counts():
+    # A and B mark the same span; C submits no regions: pairs AB 1, AC 0, BC 0, pooled F1 = 2/(2+2) = 0.5
+    rows = [(1, 'a', [span('PER', 0, 5)]), (1, 'b', [span('PER', 0, 5)]), (1, 'c', [])]
+    ner = by_control(compute(rows))['ner']
+    assert ner['overall']['f1'] == pytest.approx(0.5)
+    assert {(p['a'], p['b']): p['f1'] for p in ner['pairs']} == {('a', 'b'): 1.0, ('a', 'c'): 0.0, ('b', 'c'): 0.0}
+    overall = next(r for r in csv_rows([ner]) if r[2] == 'project' and r[7] == 'f1')
+    assert overall[8] == '0.5000'
+    # two annotators where one never draws: F1 0, not "needs two annotators"
+    two = by_control(compute([(1, 'a', [span('PER', 0, 5)]), (1, 'b', [choice('pos')])]))['ner']
+    assert two['overall']['f1'] == 0.0 and two['reason'] is None
+
+
+BAD = {
+    'rect without x': rect('car', 0, 0, 5, 5) | {'value': {'y': 0, 'width': 5, 'height': 5, 'rectanglelabels': ['car']}},
+    'value null': {'from_name': 'box', 'to_name': 'img', 'type': 'rectanglelabels', 'value': None},
+    'NaN width': rect('car', 0, 0, math.nan, 5),
+    'infinite x': rect('car', math.inf, 0, 5, 5),
+    'string x': rect('car', '0', 0, 5, 5),
+    'bool y': rect('car', 0, True, 5, 5),
+    'negative width': rect('car', 0, 0, -5, 5),
+    'labels not a list': rect('car', 0, 0, 5, 5) | {'value': {'x': 0, 'y': 0, 'width': 5, 'height': 5, 'rectanglelabels': 'car'}},
+    'label not text': rect([1], 0, 0, 5, 5),
+    'span start text': span('PER', 'a', 5) | {'from_name': 'ner'},
+    'span end before start': span('PER', 5, 1),
+    'choice not text': choice({'x': 1}),
+    'choices null': {'from_name': 'sentiment', 'type': 'choices', 'value': {'choices': None}},
+    'wrong type for control': {'from_name': 'box', 'type': 'choices', 'value': {'choices': ['x']}},
+}
+
+
+@pytest.mark.parametrize('problem', BAD)
+def test_one_bad_result_is_reported_not_fatal(problem):
+    good = [(t, w, [rect('car', 0, 0, 5, 5), span('PER', 0, 5), choice('pos')]) for t in (1, 2) for w in 'ab']
+    rows = good + [(1, 'a', [BAD[problem]] + [r for r in good[0][2] if r['from_name'] != BAD[problem]['from_name']])]
+    reports = by_control(compute(rows))
+    control = reports[BAD[problem]['from_name']]
+    assert control['supported'] and control['overall']['n_tasks'] == 1  # task 2 still counts
+    assert [(x['task'], x['annotator']) for x in control['skipped']] == [(1, 'a')]
+    list(csv_rows(reports.values()))  # the CSV renders too
+
+
+def test_results_that_are_not_lists_or_items_are_ignored_safely():
+    rows = [(1, 'a', {'not': 'a list'}), (1, 'b', 'text'), (2, 'a', [None, 5, {'from_name': {'x': 1}}, {'from_name': 'box'}]),
+            (2, 'b', [rect('car', 0, 0, 5, 5)])]  # fmt: skip
+    reports = by_control(compute(rows))
+    assert {(x['task'], x['annotator']) for x in reports['box']['skipped']} >= {(1, 'a'), (1, 'b')}
+    list(csv_rows(reports.values()))
 
 
 def test_compute_spans_and_rectangles():

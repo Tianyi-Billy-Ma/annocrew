@@ -1,4 +1,5 @@
 import base64
+import json
 from urllib.parse import unquote
 
 from django.db.models import TextField
@@ -35,8 +36,9 @@ ANNOTATOR_VIEWS = {
     'data_manager.api.ProjectActionsAPI': READ,
     'data_manager.api.ViewAPI': READ,
     'ml.api.MLBackendListAPI': READ,
-    'labels_manager.api.LabelLinkAPI': READ,  # the labeling screen reads the project's label library  # the Data Manager page reads it; holds no task data
+    'labels_manager.api.LabelLinkAPI': READ,  # the labeling screen reads the project's label library
     'data_import.api.UploadedFileResponse': READ,
+    'io_storages.localfiles.views.localfiles_data': READ,
     'io_storages.proxy_api.TaskResolveStorageUri': READ,
     'users.api.UserWhoAmIAPI': READ,
     'users.api.UserHotkeysAPI': WRITE,
@@ -52,6 +54,24 @@ ANNOTATOR_VIEWS = {
     'jwt_auth.views.LSTokenBlacklistView': WRITE,
     'jwt_auth.views.DecoratedTokenRefreshView': WRITE,
 }
+
+
+# What annotators may send when they write an annotation or a draft. Anything else is dropped, so
+# fields upstream adds later cannot be used to attribute or place work. Fields that say whose work it
+# is and where it belongs (completed_by, user, updated_by, task, project) may only carry their true
+# value; on create, completed_by is always the requester.
+ANNOTATION_BODY = {'result', 'lead_time', 'was_cancelled', 'draft_id', 'started_at', 'parent_prediction',
+                   'parent_annotation', 'unique_id'}  # fmt: skip
+DRAFT_BODY = {'result', 'lead_time', 'was_postponed', 'started_at'}
+WORK_VIEWS = {
+    'tasks.api.AnnotationsListAPI': 'annotation-create',
+    'tasks.api.AnnotationAPI': 'annotation',
+    'tasks.api.AnnotationDraftListAPI': 'draft-create',
+    'tasks.api.AnnotationDraftAPI': 'draft',
+}
+# Response fields an annotator does not get (organization: the invite token and member ids)
+ORGANIZATION_FIELDS = {'id', 'title', 'created_at', 'updated_at'}
+PROJECT_SECRETS = {'task_data_login', 'task_data_password'}
 
 
 def _api_user(request):
@@ -77,8 +97,72 @@ def _decode_uri(fileuri):
         return unquote(fileuri)
 
 
-def _forbidden():
-    return JsonResponse({'detail': 'annocrew: not available to annotators'}, status=403)
+def _forbidden(detail='not available to annotators'):
+    return JsonResponse({'detail': f'annocrew: {detail}'}, status=403)
+
+
+def _json_body(request):
+    """The request's JSON object, {} when empty, or None when it is not a JSON object."""
+    if not request.body:
+        return {}
+    if request.content_type != 'application/json':
+        return None
+    try:
+        body = json.loads(request.body)
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _check_work(request, user, kind, kwargs):
+    """Annotation and draft routes: the annotator's own work on their own tasks, attributed to them."""
+    from tasks.models import Annotation, AnnotationDraft, Prediction, Task
+
+    if kind.endswith('-create'):
+        task = Task.objects.filter(pk=kwargs.get('pk'), annocrew_assignments__user=user).first()
+        if task is None:
+            return _forbidden('task not assigned to you')
+        link = kwargs.get('annotation_id')  # /api/tasks/<id>/annotations/<id>/drafts
+        if link and not Annotation.objects.filter(pk=link, task=task, completed_by=user).exists():
+            return _forbidden('not your annotation')
+    else:
+        model, author = (Annotation, 'completed_by') if kind == 'annotation' else (AnnotationDraft, 'user')
+        obj = model.objects.filter(pk=kwargs.get('pk'), **{author: user}).select_related('task').first()
+        if obj is None:
+            return _forbidden('not your work')
+        task = obj.task
+    if request.method not in ('POST', 'PUT', 'PATCH'):
+        return None
+    body = _json_body(request)
+    if body is None:
+        return _forbidden('send a JSON object')
+    draft = kind.startswith('draft')
+    true = {'task': task.id, 'project': task.project_id, 'updated_by': user.id, 'user' if draft else 'completed_by': user.id}
+    if kind == 'annotation-create':
+        body.pop('completed_by', None)  # upstream then sets the requester
+    for key, value in true.items():
+        if key in body and body[key] != value:
+            return _forbidden(f'"{key}" cannot be set')
+    if body.get('ground_truth'):
+        return _forbidden('"ground_truth" is for managers')
+    own = Annotation.objects.filter(task=task, completed_by=user)
+    for key, allowed in (('parent_annotation', own), ('annotation', own), ('parent_prediction', Prediction.objects.filter(task=task))):
+        if body.get(key) is not None and not allowed.filter(pk=body[key]).exists():
+            return _forbidden(f'"{key}" must be on the same task and yours')
+    keep = DRAFT_BODY if draft else ANNOTATION_BODY
+    request._body = json.dumps({k: v for k, v in body.items() if k in keep}).encode()
+    request.META['CONTENT_LENGTH'] = str(len(request._body))
+    return None
+
+
+def _strip(data, view):
+    if view == 'organizations.api.OrganizationAPI' and isinstance(data, dict):
+        return {k: v for k, v in data.items() if k in ORGANIZATION_FIELDS}
+    projects = data.get('results', [data]) if isinstance(data, dict) else data
+    for p in projects if isinstance(projects, list) else ():
+        for key in PROJECT_SECRETS & set(p if isinstance(p, dict) else ()):
+            p[key] = None
+    return data
 
 
 class AnnotatorGate:
@@ -86,16 +170,18 @@ class AnnotatorGate:
         self.get_response = get_response
 
     def __call__(self, request):
-        return self.get_response(request)
+        response = self.get_response(request)
+        view = getattr(request, '_annocrew_strip', None)
+        if view and response.status_code == 200 and response.get('Content-Type', '').startswith('application/json'):
+            response.content = json.dumps(_strip(json.loads(response.content), view))
+        return response
 
     def process_view(self, request, view_func, view_args, view_kwargs):
         view = getattr(view_func, 'view_class', None) or getattr(view_func, 'cls', None)
-        is_api = isinstance(view, type) and issubclass(view, APIView)
-        view = view if is_api else view_func
-        name = f'{view.__module__}.{getattr(view, "__name__", "")}'
         # other Django pages only render the app shell; their data comes from the API
-        if not (is_api or name == 'io_storages.localfiles.views.localfiles_data'):
+        if not (isinstance(view, type) and issubclass(view, APIView)):
             return None
+        name = f'{view.__module__}.{view.__name__}'  # function views: DRF's api_view names the class after them
         user = _api_user(request)
         if not is_annotator(user):
             return None
@@ -105,8 +191,12 @@ class AnnotatorGate:
 
             project = request.GET.get('project')
             return None if project and not View.objects.filter(project_id=project).exists() else _forbidden()
-        if is_api and request.method not in ANNOTATOR_VIEWS.get(name, ()):
+        if request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
+        if name in WORK_VIEWS:
+            return _check_work(request, user, WORK_VIEWS[name], view_kwargs)
+        if name in ('organizations.api.OrganizationAPI', 'projects.api.ProjectAPI', 'projects.api.ProjectListAPI'):
+            request._annocrew_strip = name
         from tasks.models import Task
 
         if name == 'io_storages.localfiles.views.localfiles_data':

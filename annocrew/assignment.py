@@ -7,19 +7,27 @@ from annocrew.models import Assignment
 
 
 def assign(tasks, users):
-    Assignment.objects.bulk_create(
-        [Assignment(task=t, user=u) for t in tasks for u in users], ignore_conflicts=True
-    )
+    """Returns the number of new assignments."""
+    have = set(Assignment.objects.filter(task__in=tasks, user__in=users).values_list('task_id', 'user_id'))
+    new = [Assignment(task=t, user=u) for t in tasks for u in users if (t.id, u.id) not in have]
+    Assignment.objects.bulk_create(new, ignore_conflicts=True)
+    return len(new)
 
 
 def unassign(tasks, users):
-    Assignment.objects.filter(task__in=tasks, user__in=users).delete()
+    """Returns (assignments removed, submitted annotations by those users on those tasks, which stay)."""
+    from tasks.models import Annotation
+
+    kept = Annotation.objects.filter(task__in=tasks, completed_by__in=users, was_cancelled=False).count()
+    removed, _ = Assignment.objects.filter(task__in=tasks, user__in=users).delete()
+    return removed, kept
 
 
 @transaction.atomic
 def distribute(tasks, annotators, per_task):
-    """Give every task `per_task` annotators, topping up existing assignments and always picking the
-    least-loaded annotator not yet on the task. Returns the number of assignments made."""
+    """Give every task `per_task` of `annotators`, topping up existing assignments and always picking
+    the least-loaded one not yet on the task. Others already on a task do not count toward per_task.
+    Returns the number of assignments made."""
     annotators = sorted(annotators, key=lambda u: u.id)
     per_task = min(per_task, len(annotators))
     tasks = list(tasks.order_by('id'))
@@ -29,9 +37,10 @@ def distribute(tasks, annotators, per_task):
     load = Counter({u.id: 0 for u in annotators})
     load.update(Assignment.objects.filter(task__in=tasks, user__in=annotators).values_list('user_id', flat=True))
     new = []
+    ticked = {u.id for u in annotators}
     for task in tasks:
         on_task = current.setdefault(task.id, set())
-        while len(on_task) < per_task:
+        while len(on_task & ticked) < per_task:
             pick = min((u for u in annotators if u.id not in on_task), key=lambda u: (load[u.id], u.id), default=None)
             if pick is None:
                 break

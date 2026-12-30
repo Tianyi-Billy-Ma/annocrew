@@ -36,7 +36,7 @@ def test_assign_by_hand_and_progress(world):
     url = f'/annocrew/projects/{world.project.id}/'
     resp = m.post(url, {'action': 'assign', 'tasks': [world.t_none.id], 'annotators': [world.b.id]})
     assert resp.status_code == 200 and world.t_none.annocrew_assignments.filter(user=world.b).exists()
-    assert b'Assigned 1 tasks' in resp.content
+    assert b'Made 1 assignment.' in resp.content
     m.post(url, {'action': 'unassign', 'tasks': [world.t_none.id], 'annotators': [world.b.id]})
     assert not world.t_none.annocrew_assignments.exists()
     page = m.get(url).content.decode()
@@ -69,3 +69,80 @@ def test_agreement_page_and_csv(world):
     assert pair['value'] == '1.0000' and pair['n'] == '1'
     kappa = next(r for r in rows if r['scope'] == 'pair' and r['metric'] == 'kappa')
     assert kappa['value'] == '' and 'undefined' in kappa['note']  # one shared item: no variance
+
+
+def test_state_changes_need_a_csrf_token(world):
+    """Upstream turns Django's CSRF check off for every view; annocrew's pages turn it back on."""
+    from annocrew.models import Manager
+
+    m = client_for(world.manager, 'session')
+    m.defaults.pop('HTTP_X_CSRFTOKEN')
+    m.handler.enforce_csrf_checks = True
+    foreign = {'HTTP_ORIGIN': 'https://evil.example', 'HTTP_REFERER': 'https://evil.example/'}
+    resp = m.post('/annocrew/', {'user': world.b.id, 'role': 'manager'}, **foreign)
+    assert resp.status_code == 403 and not Manager.objects.filter(user=world.b).exists()
+    url = f'/annocrew/projects/{world.project.id}/'
+    resp = m.post(url, {'action': 'assign', 'tasks': [world.t_none.id], 'annotators': [world.b.id]}, **foreign)
+    assert resp.status_code == 403 and not world.t_none.annocrew_assignments.exists()
+    m.get('/annocrew/')  # with the token from the cookie it works
+    token = m.cookies['csrftoken'].value
+    assert m.post('/annocrew/', {'user': world.b.id, 'role': 'manager'}, HTTP_X_CSRFTOKEN=token).status_code == 302
+    assert Manager.objects.filter(user=world.b).exists()
+
+
+def test_bad_annotations_do_not_break_the_agreement_page(world):
+    from tasks.models import Annotation
+
+    bad = [{'from_name': 'sentiment', 'type': 'choices', 'value': None}]
+    Annotation.objects.create(task=world.t_ab, project=world.project, completed_by=world.b, result=bad)
+    Annotation.objects.filter(id=world.ann_a.id).update(result={'not': 'a list'})  # upstream's save() refuses it
+    m = client_for(world.manager, 'session')
+    page = m.get(f'/annocrew/projects/{world.project.id}/agreement/')
+    assert page.status_code == 200 and b'skipped' in page.content.lower()
+    resp = m.get(f'/annocrew/projects/{world.project.id}/agreement.csv')
+    assert resp.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(resp.content.decode())))
+    assert {(r['annotator_a'], r['scope']) for r in rows if r['scope'] == 'skipped'} == {('a@example.com', 'skipped'), ('b@example.com', 'skipped')}
+
+
+def test_unassigning_keeps_the_work_out_of_every_count_and_says_so(world):
+    from annocrew import agreement
+    from annocrew.assignment import progress
+    from tasks.models import Annotation
+
+    Annotation.objects.create(task=world.t_ab, project=world.project, completed_by=world.b, result=RESULT)
+    report = agreement.project_report(world.project)[0]
+    assert report['overall']['n_tasks'] == 1  # A and B on the shared task
+    m = client_for(world.manager, 'session')
+    url = f'/annocrew/projects/{world.project.id}/'
+    resp = m.post(url, {'action': 'unassign', 'tasks': [world.t_ab.id], 'annotators': [world.a.id]})
+    assert b'1 submitted annotation' in resp.content and b'kept' in resp.content
+    assert world.ann_a_shared.__class__.objects.filter(id=world.ann_a_shared.id).exists()  # the work is kept
+    assert agreement.project_report(world.project)[0]['overall'] == {}  # agreement no longer counts it...
+    assert progress(world.project, [world.a])[0]['done'] == 1  # ...nor does progress (only t_a is left)
+    m.post(url, {'action': 'assign', 'tasks': [world.t_ab.id], 'annotators': [world.a.id]})
+    assert agreement.project_report(world.project)[0]['overall']['n_tasks'] == 1  # reassigning brings it back
+
+
+def test_evenly_counts_only_ticked_annotators_toward_n(world):
+    from annocrew.assignment import distribute
+
+    c, _ = make_user('c@example.com', world.project.organization)
+    # t_a already has A, who is not ticked: N=1 of the ticked (B, C) still gives t_a one of them
+    distribute(world.project.tasks.filter(id=world.t_a.id), [world.b, c], per_task=1)
+    users = set(world.t_a.annocrew_assignments.values_list('user_id', flat=True))
+    assert world.a.id in users and len(users & {world.b.id, c.id}) == 1
+
+
+def test_bad_form_input_is_refused_not_a_crash(world):
+    m = client_for(world.manager, 'session')
+    url = f'/annocrew/projects/{world.project.id}/'
+    resp = m.post(url, {'action': 'distribute', 'per_task': 'abc', 'annotators': [world.a.id]})
+    assert resp.status_code == 400 and b'whole number' in resp.content
+    for form in ({'role': 'manager'}, {'user': 'nobody', 'role': 'manager'}, {'user': 999999, 'role': 'manager'}):
+        assert m.post('/annocrew/', form).status_code == 400
+    resp = m.post(url, {'action': 'assign', 'tasks': [world.t_none.id], 'annotators': [world.manager.id]})
+    assert resp.status_code == 400 and b'not an annotator' in resp.content
+    assert not world.t_none.annocrew_assignments.exists()
+    resp = m.post(url, {'action': 'assign', 'tasks': [world.t_none.id, world.t_a.id], 'annotators': [world.a.id]})
+    assert b'Made 1 assignment' in resp.content  # A already had t_a

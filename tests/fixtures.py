@@ -64,6 +64,7 @@ class World:
         self.project = Project.objects.create(
             title='P', label_config=CONFIG, created_by=self.manager, organization=org
         )
+        self.p2 = Project.objects.create(title='P2', label_config=CONFIG, created_by=self.manager, organization=org)
         self.files = {}
         for who in ('a', 'b'):
             upload = FileUpload(user=self.manager, project=self.project)
