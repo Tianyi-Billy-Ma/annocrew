@@ -48,7 +48,7 @@ Then open http://localhost:8080. `annocrew start` listens on 127.0.0.1 only unle
 
 To see isolation, sign in as two annotators in two separate browser profiles, since sessions are per browser. Each annotator sees only their own tasks, and neither sees the other's annotations on the tasks they share.
 
-`annocrew` takes the same arguments as the `label-studio` command (`annocrew start`, `annocrew user ...`, and so on). It only selects annocrew's settings (`DJANGO_SETTINGS_MODULE=annocrew.settings`). Running `label-studio` directly starts plain Label Studio **without** isolation.
+`annocrew` takes the same arguments as the `label-studio` command (`annocrew start`, `annocrew user ...`, and so on). It only selects annocrew's settings (`DJANGO_SETTINGS_MODULE=annocrew.settings`). Running `label-studio` directly starts plain Label Studio **without** isolation. (With sentry-sdk 3, plain `label-studio` 1.23.2 starts only with `SENTRY_DSN=""`.)
 
 **For a real team**, do not use the demo users. Run behind HTTPS, and choose who can reach the server. `--internal-host 0.0.0.0` listens on every network interface. (Plain `label-studio start` listens on every interface by default.)
 
@@ -177,7 +177,10 @@ These are things annotators can still see, things they cannot do, and things the
   - manager-set webhooks and exports, which carry everyone's work by design.
 - **Signed out right after signing in.** Rarely, submitting Label Studio's login form just as the page sends its analytics beacon, about two seconds after it loads, signs you straight out again (plain Label Studio too); sign in again, or set `COLLECT_ANALYTICS=false` to turn the beacon off.
 - **Untested setups.** Postgres, multiple organizations, and a production server or a reverse proxy in front of annocrew are untested. The tests and CI use SQLite, one organization and `annocrew start` with no proxy.
-- **Upstream telemetry.** annocrew adds none. Label Studio's front end sends error reports to Sentry, which the browser check showed. The server checks PyPI for a newer version at start-up. Label Studio has its own analytics setting, `COLLECT_ANALYTICS`.
+- **Upstream telemetry.** annocrew adds none; all of this comes from Label Studio 1.23.2.
+  - With `COLLECT_ANALYTICS` on, which is the default, the login and sign-up pages load Google Analytics and a hidden `labelstud.io/track` iframe that loads more third-party trackers (Google, Facebook, LinkedIn, X, TikTok and others). The pages also send an analytics beacon, and the server sends usage logs of some requests to `tele.labelstud.io`. `COLLECT_ANALYTICS=false` turns all of this off.
+  - `COLLECT_ANALYTICS=false` does not turn off the rest. The front end still sends error reports to Sentry; `FRONTEND_SENTRY_DSN=""` stops them. At start-up the server checks PyPI for a newer Label Studio; `LATEST_VERSION_CHECK=false` stops that. The login page's tips still make the server fetch a file from `raw.githubusercontent.com`, and no setting stops that.
+  - `annocrew start` does not turn on Label Studio's server-side Sentry reporting, while plain `label-studio start` does. Do not set `SENTRY_DSN` to turn it on: with sentry-sdk 3, which pip installs today, Label Studio 1.23.2 then fails to start.
 
 ## Out of scope
 
