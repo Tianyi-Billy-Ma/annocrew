@@ -66,6 +66,32 @@ jobs:
       - if: failure()
         run: tail -50 server.log
 
+  browser:
+    # The README walkthrough in Chromium on a fresh demo: browser/walkthrough.py
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: |
+          python3 -m venv .venv && . .venv/bin/activate
+          pip install -q label-studio==1.23.2 . playwright && playwright install --with-deps chromium
+      - name: Demo, server, walkthrough
+        run: |
+          . .venv/bin/activate
+          annocrew demo
+          annocrew start --no-browser --port 8080 > server.log 2>&1 &
+          for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
+          python browser/walkthrough.py
+      - if: failure()
+        run: tail -50 server.log
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: walkthrough-failure, path: "walkthrough-failure-*.png", if-no-files-found: ignore}
+
   develop:
     # Early warning only: current upstream develop, from source (no front end needed for API tests)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
