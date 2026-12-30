@@ -10,27 +10,29 @@ annocrew is an add-on. It runs Label Studio with its own Django settings module 
 
 > annocrew is an independent project. It is **not affiliated with or endorsed by HumanSignal**, the makers of Label Studio. "Label Studio" is their name. annocrew only builds on the Apache-2.0 open-source edition.
 
-Status: early MVP. Read [Known gaps](#known-gaps) before you rely on isolation.
+Status: early MVP. Read [Known gaps](https://github.com/Tianyi-Billy-Ma/annocrew#known-gaps) before you rely on isolation.
+
+![The manager's assign and progress page: per-annotator progress, even distribution and assignment by hand](https://raw.githubusercontent.com/Tianyi-Billy-Ma/annocrew/main/docs/screenshots/1-manager-assign.png)
+
+![The manager's agreement page: pairwise F1 for text spans, and percent agreement, Cohen's kappa and Krippendorff's alpha for choices](https://raw.githubusercontent.com/Tianyi-Billy-Ma/annocrew/main/docs/screenshots/6-manager-agreement.png)
 
 ## Supported Label Studio version
 
 | Label Studio | Status |
 | --- | --- |
-| **1.23.2** (`pip install label-studio==1.23.2`) | **Supported.** Every pull request runs the full test suite against it, with the add-on on and off, plus the README install and a browser walkthrough. annocrew's package requires exactly this release. |
+| **1.23.2** (`pip install label-studio==1.23.2`) | **Supported.** Every pull request runs the full test suite against it, with the add-on on and off, plus an install of the built package and a browser walkthrough. annocrew's package requires exactly this release. |
 | Current `develop` | Tested daily in CI, with the override below. The job turns red when upstream breaks annocrew. |
 | Anything else | annocrew refuses to start. |
 
-The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew with `pip install --no-deps .` next to it). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
+The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew with `pip install --no-deps annocrew` next to it). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
 
 ## Install and try the demo
 
-You need Python 3.10, 3.11, 3.12 or 3.13. Python 3.14 does not work: label-studio 1.23.2 pins a `django-environ` that fails to import on it. While this repository is private, you also need the [GitHub CLI](https://cli.github.com/), signed in to an account with access.
+Install annocrew into a Python 3.12 or 3.13 virtual environment. It pulls in label-studio 1.23.2. Python 3.10 and 3.11 also work. Python 3.14 does not: label-studio 1.23.2 pins a `django-environ` that fails to import on it.
 
 ```sh
-gh repo clone Tianyi-Billy-Ma/annocrew && cd annocrew
 python3.12 -m venv .venv && . .venv/bin/activate   # or python3.13; a plain python3 may be 3.14, which fails
-pip install label-studio==1.23.2
-pip install .
+pip install annocrew
 
 export LABEL_STUDIO_BASE_DATA_DIR="$PWD/demo-data"   # the database and uploads go here
 annocrew demo                                         # 1 manager, 3 annotators, 12 made-up texts
@@ -84,7 +86,7 @@ Edge cases are shown as such:
 - With no variance (everyone always picks the same label), kappa and alpha are **undefined**, not 1 or 0.
 - The project-level kappa says how many pairs it averages.
 
-The metrics are tested against published worked examples and against established libraries on random data with missing values ([`tests/test_agreement.py`](tests/test_agreement.py)):
+The metrics are tested against published worked examples and against established libraries on random data with missing values ([`tests/test_agreement.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/tests/test_agreement.py)):
 
 - Cohen's kappa: the Wikipedia worked example (κ = 0.4), and scikit-learn's `cohen_kappa_score`.
 - Krippendorff's alpha: Krippendorff's 2011 nominal example (α = 0.743), and the `krippendorff` package.
@@ -96,7 +98,7 @@ Most of it uses settings Label Studio already reads:
 - `TASK_MIXIN`: an annotator can see a task only if it is assigned to them.
 - `ANNOTATION_MIXIN`: annotators get only their own annotations.
 - `DATA_MANAGER_CHECK_ACTION_PERMISSION`: Data Manager actions are for managers only. The one exception is `next_task`, which is what **Label All Tasks** calls.
-- `MIDDLEWARE`: annocrew's middleware ([`annocrew/middleware.py`](annocrew/middleware.py)) does several jobs:
+- `MIDDLEWARE`: annocrew's middleware ([`annocrew/middleware.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/annocrew/middleware.py)) does several jobs:
   - **Allow-list of API views.** It lists the API views an annotator may call, and with which methods. Everything else returns 403 for annotators: project settings, import, export and export snapshots, storages, webhooks, ML, members, predictions, API token settings. Routes upstream adds later stay closed until someone reviews them and adds them to the list.
   - **Data Manager actions.** An annotator may run only `next_task`. A repeated `id`, an `id` in the body, or a body `id` that differs from the query is refused.
   - **Query and body must agree.** On every route an annotator may write to, a `project` in the body must match the `project` in the query. A new tab must be in a project of the annotator's organization. A tab's body may carry only tab fields; its owner and project cannot be changed.
@@ -121,7 +123,7 @@ annocrew's own pages check CSRF tokens. Label Studio's `DisableCSRF` middleware 
 
 ### Upstream code replaced: 7 functions
 
-Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew/patches.py`](annocrew/patches.py), and the original is still called:
+Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew/patches.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/annocrew/patches.py), and the original is still called:
 
 1. `data_manager.managers.PreparedTaskManager.only_filtered` is where the Data Manager task list starts. So do its counts, next task, label-stream history, bulk actions and tab exports. The wrapper keeps only the annotator's assigned tasks. It also ignores their filters (nested ones included) and sort orders on columns computed from other people's annotations, so those columns cannot be used to probe.
 2. `data_manager.serializers.DataManagerTaskSerializer.to_representation` builds Data Manager rows and task detail. An annotator gets an **allow-list** of fields, with their own annotations, drafts and counts only. Every other field is blanked to the same value whatever it held (an empty list for a list, otherwise null), so it cannot tell whether someone else submitted, and fields upstream adds later stay closed. `updated_at` is blanked too: anyone's annotation moves it. The next-task responses are not built here; the middleware passes them through the same filter.
@@ -133,7 +135,7 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 
 ### What the tests prove
 
-[`tests/test_isolation.py`](tests/test_isolation.py) builds a project with a manager, annotators A and B, and tasks assigned to A, to B, to both, and to nobody. It checks that B cannot read, change or forge A's work through any of these:
+[`tests/test_isolation.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/tests/test_isolation.py) builds a project with a manager, annotators A and B, and tasks assigned to A, to B, to both, and to nobody. It checks that B cannot read, change or forge A's work through any of these:
 
 - task detail, change and delete
 - the Data Manager list, its counts, its filters and its fields
@@ -171,6 +173,7 @@ These are things annotators can still see, things they cannot do, and things the
   - review workflows, comments and SSO;
   - anything outside the Label Studio API, such as the Django admin, which is for staff only;
   - manager-set webhooks and exports, which carry everyone's work by design.
+- **Untested setups.** Postgres, multiple organizations, and a production server or a reverse proxy in front of annocrew are untested. The tests and CI use SQLite, one organization and `annocrew start` with no proxy.
 - **Upstream telemetry.** annocrew adds none. Label Studio's front end sends error reports to Sentry, which the browser check showed. The server checks PyPI for a newer version at start-up. Label Studio has its own analytics setting, `COLLECT_ANALYTICS`.
 
 ## Out of scope
@@ -179,18 +182,22 @@ Review queues, SSO, dashboards beyond the pages above, billing and telemetry.
 
 ## Development
 
+To work on annocrew, install it from source:
+
 ```sh
+git clone https://github.com/Tianyi-Billy-Ma/annocrew.git && cd annocrew
+python3.12 -m venv .venv && . .venv/bin/activate
 pip install label-studio==1.23.2 -e '.[test]'
 export LABEL_STUDIO_BASE_DATA_DIR="$PWD/.data"
 pytest                                                                    # everything, annocrew on
 pytest --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py  # annocrew off: every leak test must fail
 ```
 
-CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs on every pull request:
+CI ([`.github/workflows/tests.yml`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/.github/workflows/tests.yml)) runs on every pull request:
 
 - both suites against label-studio 1.23.2;
-- a fresh install that follows this README's commands, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
-- a browser walkthrough in Chromium ([`browser/walkthrough.py`](browser/walkthrough.py)): an annotator signs in, presses **Label All Tasks**, submits, moves on, updates an earlier annotation, reaches the end of the queue and filters by ID; then the manager's agreement page must match the numbers computed from the manager's export.
+- a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as `pip install annocrew` would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
+- a browser walkthrough in Chromium ([`browser/walkthrough.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/browser/walkthrough.py)): an annotator signs in, presses **Label All Tasks**, submits, moves on, updates an earlier annotation, reaches the end of the queue and filters by ID; then the manager's agreement page must match the numbers computed from the manager's export.
 
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)
 
@@ -198,4 +205,4 @@ A daily job runs both suites against current upstream `develop`, with `ANNOCREW_
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE). annocrew contains no Label Studio code. It imports and wraps parts of the installed Label Studio package, which is also Apache-2.0.
+Apache-2.0, see [LICENSE](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/LICENSE). annocrew contains no Label Studio code. It imports and wraps parts of the installed Label Studio package, which is also Apache-2.0.
