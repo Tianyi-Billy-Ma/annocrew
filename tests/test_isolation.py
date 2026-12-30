@@ -488,6 +488,17 @@ def test_organization_hides_invite_token_and_members(world, b, boss):
 
 
 @leak
+def test_api_token_settings_are_for_managers(world, b, boss):
+    off = {'api_tokens_enabled': False, 'legacy_api_tokens_enabled': True}
+    assert b.post('/api/jwt/settings', off, format='json').status_code == 403
+    world.project.organization.jwt.refresh_from_db()
+    assert world.project.organization.jwt.api_tokens_enabled  # upstream's default: personal access tokens on
+    assert boss.post('/api/jwt/settings', off, format='json').status_code in (200, 201)
+    world.project.organization.jwt.refresh_from_db()
+    assert not world.project.organization.jwt.api_tokens_enabled
+
+
+@leak
 def test_data_manager_tabs(world):
     """Each annotator has their own tabs (the Data Manager saves filters into the open tab); they
     cannot see, change or remove anyone else's, and managers' tab bars do not fill up with theirs."""
