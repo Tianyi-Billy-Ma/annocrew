@@ -175,6 +175,7 @@ These are things annotators can still see, things they cannot do, and things the
   - review workflows, comments and SSO;
   - anything outside the Label Studio API, such as the Django admin, which is for staff only;
   - manager-set webhooks and exports, which carry everyone's work by design.
+- **Signed out right after signing in.** Rarely, submitting Label Studio's login form just as the page sends its analytics beacon, about two seconds after it loads, signs you straight out again (plain Label Studio too); sign in again, or set `COLLECT_ANALYTICS=false` to turn the beacon off.
 - **Untested setups.** Postgres, multiple organizations, and a production server or a reverse proxy in front of annocrew are untested. The tests and CI use SQLite, one organization and `annocrew start` with no proxy.
 - **Upstream telemetry.** annocrew adds none. Label Studio's front end sends error reports to Sentry, which the browser check showed. The server checks PyPI for a newer version at start-up. Label Studio has its own analytics setting, `COLLECT_ANALYTICS`.
 
