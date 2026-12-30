@@ -24,15 +24,17 @@ Status: early MVP. Read [Known gaps](https://github.com/Tianyi-Billy-Ma/annocrew
 | Current `develop` | Tested daily in CI, with the override below. The job turns red when upstream breaks annocrew. |
 | Anything else | annocrew refuses to start. |
 
-The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew with `pip install --no-deps annocrew` next to it). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
+The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew next to it with `pip install --no-deps "git+https://github.com/Tianyi-Billy-Ma/annocrew.git"`). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
 
 ## Install and try the demo
 
-Install annocrew into a Python 3.12 or 3.13 virtual environment. It pulls in label-studio 1.23.2. Python 3.10 and 3.11 also work. Python 3.14 does not: label-studio 1.23.2 pins a `django-environ` that fails to import on it.
+annocrew is not on PyPI yet, so install it from GitHub. Until this README says otherwise, a package named `annocrew` on PyPI is not ours; do not install it.
+
+Install annocrew into a Python 3.12 or 3.13 virtual environment. You need git, but not the GitHub CLI. It pulls in label-studio 1.23.2. Python 3.10 and 3.11 also work. Python 3.14 does not: label-studio 1.23.2 pins a `django-environ` that fails to import on it.
 
 ```sh
 python3.12 -m venv .venv && . .venv/bin/activate   # or python3.13; a plain python3 may be 3.14, which fails
-pip install annocrew
+pip install "git+https://github.com/Tianyi-Billy-Ma/annocrew.git"
 
 export LABEL_STUDIO_BASE_DATA_DIR="$PWD/demo-data"   # the database and uploads go here
 annocrew demo                                         # 1 manager, 3 annotators, 12 made-up texts
@@ -196,7 +198,7 @@ pytest --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py  # an
 CI ([`.github/workflows/tests.yml`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/.github/workflows/tests.yml)) runs on every pull request:
 
 - both suites against label-studio 1.23.2;
-- a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as `pip install annocrew` would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
+- a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as the README's install from GitHub would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
 - a browser walkthrough in Chromium ([`browser/walkthrough.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/browser/walkthrough.py)): an annotator signs in, presses **Label All Tasks**, submits, moves on, updates an earlier annotation, reaches the end of the queue and filters by ID; then the manager's agreement page must match the numbers computed from the manager's export.
 
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)
