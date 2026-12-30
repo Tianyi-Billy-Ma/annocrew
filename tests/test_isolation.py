@@ -250,6 +250,63 @@ def test_requeued_task_does_not_reveal_others_finished_it(world, b, how):
         assert resp.status_code == 200 and resp.json()['id'] == world.t_ab.id, resp.content
 
 
+def _requeue(world, how):
+    """B skips (requeue for me) or postpones the shared task; returns B's client and the id of the skip or draft."""
+    b = client_for(world.b, 'session')
+    world.project.skip_queue = 'REQUEUE_FOR_ME'
+    world.project.save()
+    if how.startswith('skip'):
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': [], 'was_cancelled': True}, format='json')
+    else:
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/drafts', {'result': RESULT, 'was_postponed': True}, format='json')
+    assert resp.status_code == 201, resp.content
+    return b, resp.json()['id']
+
+
+def _takes(b, world):
+    return [b.get(f'/api/projects/{world.project.id}/next/'),
+            b.post(f'/api/dm/actions?id=next_task&project={world.project.id}', {}, format='json')]  # fmt: skip
+
+
+@leak
+@pytest.mark.parametrize('labeled', [False, True])  # whether someone else finished it must not matter
+@pytest.mark.parametrize('how', ['skip, new annotation', 'skip, skip submitted', 'skip, unassigned',
+                                 'postpone, new annotation', 'postpone, draft submitted', 'postpone, unassigned'])  # fmt: skip
+def test_requeue_never_offers_a_task_they_completed(world, how, labeled):
+    """A skipped or postponed task B has since completed, or is no longer assigned, does not come back."""
+    from annocrew.models import Assignment
+    from tasks.models import Task
+
+    b, first = _requeue(world, how)
+    assert b.post(f'/api/tasks/{world.t_b.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    if how.endswith('unassigned'):
+        Assignment.objects.filter(task=world.t_ab, user=world.b).delete()
+    elif how == 'skip, skip submitted':
+        resp = b.patch(f'/api/annotations/{first}/', {'result': RESULT, 'was_cancelled': False}, format='json')
+        assert resp.status_code == 200, resp.content
+    else:
+        body = {'result': RESULT, **({'draft_id': first} if how == 'postpone, draft submitted' else {})}
+        assert b.post(f'/api/tasks/{world.t_ab.id}/annotations/', body, format='json').status_code == 201
+    Task.objects.filter(pk=world.t_ab.pk).update(is_labeled=labeled)
+    for resp in _takes(b, world):
+        assert resp.status_code == 404, resp.content
+
+
+@leak
+@pytest.mark.parametrize('how', ['skip', 'postpone'])
+def test_requeue_of_their_only_task(world, how):
+    """B's only task comes back after a skip or postpone, and not once B has completed it."""
+    from annocrew.models import Assignment
+
+    Assignment.objects.filter(task=world.t_b, user=world.b).delete()
+    b, first = _requeue(world, how)
+    for resp in _takes(b, world):
+        assert resp.status_code == 200 and resp.json()['id'] == world.t_ab.id, resp.content
+    assert b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    for resp in _takes(b, world):
+        assert resp.status_code == 404, resp.content
+
+
 # --- annotations, drafts, predictions --------------------------------------------------------
 
 
@@ -594,7 +651,11 @@ def _tab_answer(resp):
     body = resp.json() if resp.get('Content-Type', '').startswith('application/json') else resp.content
     if isinstance(body, dict):
         body.pop('id', None)  # upstream's error id, different every time
+        body.pop('version', None)  # the Label Studio version, which differs on develop
     return resp.status_code, body
+
+
+MISSING_TAB = (404, {'status_code': 404, 'detail': 'No View matches the given query.', 'exc_info': None})
 
 
 def _bodies(v):
@@ -632,7 +693,7 @@ def test_tab_ids_they_cannot_list_answer_as_missing(world, auth):
     ]
     for use in uses:
         expected = _tab_answer(use(b, missing))
-        assert expected[0] == 404, expected
+        assert expected == MISSING_TAB
         for other in (managers.id, as_a.id):
             assert _tab_answer(use(b, other)) == expected
         assert use(b, mine.id).status_code == 200
@@ -644,6 +705,11 @@ def test_tab_ids_they_cannot_list_answer_as_missing(world, auth):
                         ('POST', actions)):  # fmt: skip
         for i in range(3):
             expected = _tab_answer(b.generic(method, url, *_bodies(missing)[i]))
+            if method == 'GET':
+                assert expected == (403, {'detail': 'annocrew: a GET request carries no body'})
+            else:  # actions: form and multipart bodies are refused, the JSON one is read
+                refused = (403, {'detail': 'annocrew: only the next_task action is open to annotators'})
+                assert expected == (refused if i < 2 else MISSING_TAB)
             for other in (managers.id, as_a.id):
                 assert _tab_answer(b.generic(method, url, *_bodies(other)[i])) == expected, (method, url, i)
 

@@ -128,7 +128,7 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 3. `data_manager.api.TaskPagination.paginate_totals_queryset`: the Data Manager footer counts only the annotator's own annotations.
 4. `tasks.api.AnnotationsListAPI.get_queryset`: a shared task's annotation list shows only the annotator's own annotations.
 5. `tasks.api.AnnotationDraftListAPI.filter_queryset`: the same for drafts.
-6. `projects.functions.next_task.get_next_task`: for annotators it turns on upstream's own manual-assignment mode (`assigned_flag`), so their queue holds every task assigned to them that they have not done, even one another annotator already finished. Their postponed tasks, and their skipped tasks when the project requeues skips to the same annotator, come back in upstream's order, but whether or not someone else finished them (upstream requeues them only while nobody has, which would reveal others' work). It is rebound where `projects.api` and `data_manager.actions.next_task` imported it.
+6. `projects.functions.next_task.get_next_task`: for annotators it turns on upstream's own manual-assignment mode (`assigned_flag`), so their queue holds every task assigned to them that they have not done, even one another annotator already finished. Their postponed tasks, and their skipped tasks when the project requeues skips to the same annotator, come back in upstream's order, but whether or not someone else finished them (upstream requeues them only while nobody has, which would reveal others' work), and never once the annotator has completed the task or is no longer assigned to it (upstream's own requeue would offer a task they completed). It is rebound where `projects.api` and `data_manager.actions.next_task` imported it.
 7. `data_manager.api.ViewAPI.get_queryset`: Data Manager tabs. Each annotator sees and changes only their own; managers see the others, without the annotators' tabs.
 
 ### What the tests prove
@@ -150,7 +150,7 @@ Upstream has no per-user hook at these points. Each one is wrapped in [`annocrew
 - the organization (invite token), the member list and the API token settings
 - Data Manager tabs (their own only, planted in another project, owner or project changed), and tab ids they cannot list, which must answer exactly like a missing tab, in the query or in a form, multipart or JSON body
 - the task as an annotator sees it, which must be identical, field for field, whether or not another annotator submitted it
-- requeued skipped and postponed tasks, which must come back even after another annotator finished the task
+- requeued skipped and postponed tasks, which must come back even after another annotator finished the task, and never once the annotator completed it or lost the assignment
 
 Every denial must be exactly 403 (a tab that is not theirs is 404, because their tab list does not contain it), and the same request is shown to succeed for A or for a manager. A sweep also calls **every other API route** with every method as an annotator. It requires exactly 403, from a URL that resolves to that route. Every check runs with session login, legacy token and JWT.
 
@@ -160,7 +160,7 @@ Every leak test runs a second time with annocrew switched off (`--ds=tests.setti
 
 These are things annotators can still see, things they cannot do, and things the tests do not cover:
 
-- **Project-level totals.** The home page, the project list and the Data Manager footer show the whole project's task count and progress (for example "Tasks: 9 / 12" or "9 of 12 Tasks"). Project API fields such as the task count and total annotations also cover the whole project. These are counts only, never the tasks or annotations themselves.
+- **Project-level totals.** The home page, the project list and the Data Manager footer show the whole project's task count and progress (for example "Tasks: 9 / 12" or "9 of 12 Tasks"). Project API fields such as the task count and total annotations also cover the whole project. They include other annotators' submissions, so with few annotators one can infer how much the others have done, though not on which tasks or what they wrote. These are counts only, never the tasks or annotations themselves. `queue_total` does not match the annotator's real queue either: upstream counts the project's tasks nobody has finished plus those the annotator worked on, not the tasks assigned to them.
 - **Buttons annotators cannot use are still shown**, such as project **Settings**, **Import**, **Export**, **Create Project** and **Invite Members**. They answer 403.
 - **Blank columns for annotators.** Their Data Manager shows no annotation results, lead time, completed-at or comment values. The filter menu still offers annotation-derived columns, but those filters and sort orders are ignored.
 - **Things annotators cannot do.** They cannot edit their profile on the account page, use interactive ML pre-annotation, or mark ground truth. When they write annotations and drafts they must send JSON, which the labeling screen does.

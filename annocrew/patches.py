@@ -229,8 +229,9 @@ def apply():
         if not is_annotator(user):
             return get_next_task(user, prepared_tasks, project, dm_queue, assigned_flag)
         task, queue_info = get_next_task(user, prepared_tasks, project, dm_queue, True)
-        if task is None or queue_info in REQUEUED:  # nothing fresh left: upstream went on to the requeues
-            task, queue_info = _requeued(user, prepared_tasks, project) or (task, queue_info)
+        if task is None or queue_info in REQUEUED:  # nothing fresh left: the requeues are ours alone, since
+            # upstream's offer one while nobody has finished it, even a task this annotator then completed
+            task, queue_info = _requeued(user, prepared_tasks, project) or (None, queue_info)
         return task, queue_info
 
     for module in NEXT_TASK_USERS:
