@@ -84,6 +84,38 @@ def test_data_manager_list_hides_other_annotations(world, b):
 
 
 @leak
+def test_task_response_does_not_reveal_others_submitted(world):
+    """Two identical projects where A submitted in only one: B gets the very same task, field for field."""
+    import datetime
+
+    from annocrew.models import Assignment
+    from projects.models import Project
+    from tasks.models import Task
+
+    a, b = client_for(world.a, 'session'), client_for(world.b, 'session')
+    tasks = []
+    for title in ('X', 'Y'):
+        project = Project.objects.create(title=title, label_config=world.project.label_config, created_by=world.manager,
+                                         organization=world.project.organization)  # fmt: skip
+        task = Task.objects.create(project=project, data={'text': 'same'})
+        Assignment.objects.bulk_create([Assignment(task=task, user=world.a), Assignment(task=task, user=world.b)])
+        tasks.append(task)
+    when = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    Task.objects.filter(pk__in=[t.pk for t in tasks]).update(created_at=when, updated_at=when)
+    resp = a.post(f'/api/tasks/{tasks[0].id}/annotations/', {'result': RESULT}, format='json')
+    assert resp.status_code == 201, resp.content
+
+    def seen(task):
+        rows = b.get(f'/api/tasks?project={task.project_id}&fields=all').json()['tasks']
+        nxt = b.get(f'/api/projects/{task.project_id}/next/').json()
+        for row in (*rows, nxt):
+            row.pop('id'), row.pop('project', None)
+        return rows, nxt
+
+    assert seen(tasks[0]) == seen(tasks[1])
+
+
+@leak
 @pytest.mark.parametrize('column', ['annotations_results', 'annotators', 'total_annotations'])
 def test_data_manager_filters_cannot_probe_others_work(world, b, column):
     from urllib.parse import quote
@@ -194,6 +226,85 @@ def test_queue_includes_shared_tasks_others_finished(world, b):
     assert world.project.maximum_annotations == 1
     bodies = _queue(b, world, lambda: b.get(f'/api/projects/{world.project.id}/next/'))
     assert world.t_ab.id in {t['id'] for t in bodies}
+
+
+@leak
+@pytest.mark.parametrize('how', ['skipped', 'postponed'])
+def test_requeued_task_does_not_reveal_others_finished_it(world, b, how):
+    """B's skipped (requeue for me) or postponed shared task comes back to B whether or not A finished it;
+    upstream requeues it only while nobody has finished it."""
+    from tasks.models import Task
+
+    world.project.skip_queue = 'REQUEUE_FOR_ME'
+    world.project.save()
+    if how == 'skipped':
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': [], 'was_cancelled': True}, format='json')
+    else:
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/drafts', {'result': RESULT, 'was_postponed': True}, format='json')
+    assert resp.status_code == 201, resp.content
+    assert b.post(f'/api/tasks/{world.t_b.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    Task.objects.filter(pk=world.t_ab.pk).update(is_labeled=True)  # A finished it
+    for take in (lambda: b.get(f'/api/projects/{world.project.id}/next/'),
+                 lambda: b.post(f'/api/dm/actions?id=next_task&project={world.project.id}', {}, format='json')):  # fmt: skip
+        resp = take()
+        assert resp.status_code == 200 and resp.json()['id'] == world.t_ab.id, resp.content
+
+
+def _requeue(world, how):
+    """B skips (requeue for me) or postpones the shared task; returns B's client and the id of the skip or draft."""
+    b = client_for(world.b, 'session')
+    world.project.skip_queue = 'REQUEUE_FOR_ME'
+    world.project.save()
+    if how.startswith('skip'):
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': [], 'was_cancelled': True}, format='json')
+    else:
+        resp = b.post(f'/api/tasks/{world.t_ab.id}/drafts', {'result': RESULT, 'was_postponed': True}, format='json')
+    assert resp.status_code == 201, resp.content
+    return b, resp.json()['id']
+
+
+def _takes(b, world):
+    return [b.get(f'/api/projects/{world.project.id}/next/'),
+            b.post(f'/api/dm/actions?id=next_task&project={world.project.id}', {}, format='json')]  # fmt: skip
+
+
+@leak
+@pytest.mark.parametrize('labeled', [False, True])  # whether someone else finished it must not matter
+@pytest.mark.parametrize('how', ['skip, new annotation', 'skip, skip submitted', 'skip, unassigned',
+                                 'postpone, new annotation', 'postpone, draft submitted', 'postpone, unassigned'])  # fmt: skip
+def test_requeue_never_offers_a_task_they_completed(world, how, labeled):
+    """A skipped or postponed task B has since completed, or is no longer assigned, does not come back."""
+    from annocrew.models import Assignment
+    from tasks.models import Task
+
+    b, first = _requeue(world, how)
+    assert b.post(f'/api/tasks/{world.t_b.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    if how.endswith('unassigned'):
+        Assignment.objects.filter(task=world.t_ab, user=world.b).delete()
+    elif how == 'skip, skip submitted':
+        resp = b.patch(f'/api/annotations/{first}/', {'result': RESULT, 'was_cancelled': False}, format='json')
+        assert resp.status_code == 200, resp.content
+    else:
+        body = {'result': RESULT, **({'draft_id': first} if how == 'postpone, draft submitted' else {})}
+        assert b.post(f'/api/tasks/{world.t_ab.id}/annotations/', body, format='json').status_code == 201
+    Task.objects.filter(pk=world.t_ab.pk).update(is_labeled=labeled)
+    for resp in _takes(b, world):
+        assert resp.status_code == 404, resp.content
+
+
+@leak
+@pytest.mark.parametrize('how', ['skip', 'postpone'])
+def test_requeue_of_their_only_task(world, how):
+    """B's only task comes back after a skip or postpone, and not once B has completed it."""
+    from annocrew.models import Assignment
+
+    Assignment.objects.filter(task=world.t_b, user=world.b).delete()
+    b, first = _requeue(world, how)
+    for resp in _takes(b, world):
+        assert resp.status_code == 200 and resp.json()['id'] == world.t_ab.id, resp.content
+    assert b.post(f'/api/tasks/{world.t_ab.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
+    for resp in _takes(b, world):
+        assert resp.status_code == 404, resp.content
 
 
 # --- annotations, drafts, predictions --------------------------------------------------------
@@ -534,6 +645,73 @@ def test_data_manager_tabs(world):
     assert b.delete('/api/dm/views/reset' + q).status_code == 204
     assert View.objects.get(pk=shared).data == {'title': 'M'} and not View.objects.filter(user=world.b).exists()
     assert boss.patch(f'/api/dm/views/{shared}{q}', {'data': {'title': 'x'}}, format='json').status_code == 200
+
+
+def _tab_answer(resp):
+    body = resp.json() if resp.get('Content-Type', '').startswith('application/json') else resp.content
+    if isinstance(body, dict):
+        body.pop('id', None)  # upstream's error id, different every time
+        body.pop('version', None)  # the Label Studio version, which differs on develop
+    return resp.status_code, body
+
+
+MISSING_TAB = (404, {'status_code': 404, 'detail': 'No View matches the given query.', 'exc_info': None})
+
+
+def _bodies(v):
+    """The tab id in a form body, a multipart body, and a JSON body whose key is written with an escape."""
+    from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+
+    return [(f'view={v}', 'application/x-www-form-urlencoded'), (encode_multipart(BOUNDARY, {'view': v}), MULTIPART_CONTENT),
+            ('{"vi\\u0065w": %d}' % v, 'application/json')]  # fmt: skip
+
+
+@leak
+@pytest.mark.parametrize('auth', ['session', 'jwt'])
+def test_tab_ids_they_cannot_list_answer_as_missing(world, auth):
+    """A tab id the annotator cannot list gets the same answer as a tab that does not exist, wherever a
+    tab id is accepted (query or body, of any type); their own tab works, and the manager's own tab works
+    for the manager."""
+    from data_manager.models import View
+
+    b, boss = client_for(world.b, auth), client_for(world.manager, auth)
+    p = world.project.id
+    mine = View.objects.create(project=world.project, user=world.b, data={})
+    managers = View.objects.create(project=world.project, user=world.manager, data={})
+    as_a = View.objects.create(project=world.project, user=world.a, data={})
+    missing = max(mine.id, managers.id, as_a.id) + 1000
+    actions = f'/api/dm/actions?id=next_task&project={p}'
+    escaped = '{"vi\\u0065w": %d}'
+    uses = [
+        lambda c, v: c.get(f'/api/tasks?project={p}&view={v}'),
+        lambda c, v: c.get(f'/api/tasks?view={v}'),
+        lambda c, v: c.get(f'/api/projects/{p}/next/?view={v}'),
+        lambda c, v: c.post(f'{actions}&view={v}', {}, format='json'),
+        lambda c, v: c.post(actions, {'view': v}, format='json'),
+        lambda c, v: c.post(actions, escaped % v, content_type='application/json'),
+        lambda c, v: c.get(f'/api/dm/views/{v}?project={p}'),
+    ]
+    for use in uses:
+        expected = _tab_answer(use(b, missing))
+        assert expected == MISSING_TAB
+        for other in (managers.id, as_a.id):
+            assert _tab_answer(use(b, other)) == expected
+        assert use(b, mine.id).status_code == 200
+        assert use(boss, managers.id).status_code == 200
+    resp = b.get(f'/api/tasks?project={p}&view={mine.id}&view={managers.id}')
+    assert _tab_answer(resp) == _tab_answer(b.get(f'/api/tasks?project={p}&view={missing}'))
+    # the tab id in a body, also on GET (which the labeling screen never sends with one)
+    for method, url in (('GET', f'/api/tasks?project={p}'), ('GET', '/api/tasks'), ('GET', f'/api/projects/{p}/next/'),
+                        ('POST', actions)):  # fmt: skip
+        for i in range(3):
+            expected = _tab_answer(b.generic(method, url, *_bodies(missing)[i]))
+            if method == 'GET':
+                assert expected == (403, {'detail': 'annocrew: a GET request carries no body'})
+            else:  # actions: form and multipart bodies are refused, the JSON one is read
+                refused = (403, {'detail': 'annocrew: only the next_task action is open to annotators'})
+                assert expected == (refused if i < 2 else MISSING_TAB)
+            for other in (managers.id, as_a.id):
+                assert _tab_answer(b.generic(method, url, *_bodies(other)[i])) == expected, (method, url, i)
 
 
 @leak

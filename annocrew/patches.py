@@ -44,9 +44,10 @@ _SAFE_FIELDS = {
     'total_predictions', 'predictions_score', 'predictions_results', 'predictions_model_versions',
 }  # fmt: skip
 # Task fields an annotator gets (own work only where it is work). Every other field is blanked, so
-# fields upstream adds later stay closed until they are reviewed and listed here.
+# fields upstream adds later stay closed until they are reviewed and listed here. updated_at is not
+# listed: anyone's annotation moves it.
 TASK_FIELDS = (
-    'id', 'inner_id', 'data', 'meta', 'created_at', 'updated_at', 'project', 'file_upload', 'storage_filename',
+    'id', 'inner_id', 'data', 'meta', 'created_at', 'project', 'file_upload', 'storage_filename',
     'overlap', 'queue', 'unique_lock_id', 'predictions', 'total_predictions', 'predictions_results',
     'predictions_score', 'predictions_model_versions',
     # recomputed or filtered below to the annotator's own work:
@@ -88,8 +89,8 @@ def own_row(ret, task, user):
     """A serialized task as annotator `user` may see it: listed fields only, and only their own work.
     Used for Data Manager rows (patch 2) and the next-task responses (middleware)."""
     for key, value in ret.items():
-        if key not in TASK_FIELDS:  # blank, keeping the type: the front end maps over lists
-            ret[key] = type(value)() if isinstance(value, (list, dict, str, int, float)) else None
+        if key not in TASK_FIELDS:  # the blank must not depend on the value (completed_at "" vs null told
+            ret[key] = [] if isinstance(value, list) else None  # who submitted); lists stay lists: the front end maps over them
     # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
     own = list(task.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
     if 'annotations' in ret:
@@ -102,6 +103,27 @@ def own_row(ret, task, user):
     ret['cancelled_annotations'] = own.count(True)
     ret['is_labeled'] = False in own
     return ret
+
+
+REQUEUED = ('Postponed draft queue', 'Skipped queue')  # upstream's queue_info for its two requeues
+
+
+def _requeued(user, prepared_tasks, project):
+    """Upstream's requeue of an annotator's postponed, then skipped (requeue for me) tasks, oldest first,
+    without its "nobody has finished it" condition (task.is_labeled), which would reveal others' work."""
+    done = user.annotations.filter(was_cancelled=False).values('task')
+    queues = [(user.drafts.filter(task__project=project, was_postponed=True), REQUEUED[0])]
+    if project.skip_queue == project.SkipQueue.REQUEUE_FOR_ME:
+        queues.append((user.annotations.filter(project=project, was_cancelled=True), REQUEUED[1]))
+    for rows, queue_info in queues:
+        ids = list(rows.exclude(task__in=done).order_by('updated_at').values_list('task_id', flat=True))
+        tasks = {t.id: t for t in prepared_tasks.filter(pk__in=ids)}
+        task = next((tasks[i] for i in ids if i in tasks), None)
+        if task is not None:
+            if queue_info == REQUEUED[0]:
+                task.allow_postpone = False  # as upstream: a postponed task cannot be postponed again
+            return task, queue_info
+    return None
 
 
 def check():
@@ -199,11 +221,18 @@ def apply():
 
     # 6. The labeling queue (next task, Label All Tasks): an annotator works through every task
     #    assigned to them, even one others already finished. This is upstream's own manual-assignment
-    #    mode (assigned_flag), which no Community caller turns on.
+    #    mode (assigned_flag), which no Community caller turns on. Their postponed and skipped tasks
+    #    come back whether or not someone else finished them (_requeued).
     get_next_task = next_task_functions.get_next_task
 
     def get_next_task_assigned(user, prepared_tasks, project, dm_queue, assigned_flag=None):
-        return get_next_task(user, prepared_tasks, project, dm_queue, True if is_annotator(user) else assigned_flag)
+        if not is_annotator(user):
+            return get_next_task(user, prepared_tasks, project, dm_queue, assigned_flag)
+        task, queue_info = get_next_task(user, prepared_tasks, project, dm_queue, True)
+        if task is None or queue_info in REQUEUED:  # nothing fresh left: the requeues are ours alone, since
+            # upstream's offer one while nobody has finished it, even a task this annotator then completed
+            task, queue_info = _requeued(user, prepared_tasks, project) or (None, queue_info)
+        return task, queue_info
 
     for module in NEXT_TASK_USERS:
         module.get_next_task = get_next_task_assigned
