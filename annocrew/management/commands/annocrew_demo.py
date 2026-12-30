@@ -88,7 +88,7 @@ class Command(BaseCommand):
                 items = result(text, label, entities, shorten=user == annotators[1] and i % 3 == 0,
                                drop_last=user == annotators[2] and i % 4 == 0)  # fmt: skip
                 Annotation.objects.create(task=task, project=project, completed_by=user, result=items)
-        project.update_tasks_counters_and_is_labeled(project.tasks.all(), run_sync=True)
+        project.update_tasks_counters_and_is_labeled(project.tasks.all())  # synchronous without Redis
         self._print()
 
     def _print(self):

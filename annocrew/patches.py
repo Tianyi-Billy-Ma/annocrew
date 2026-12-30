@@ -119,9 +119,9 @@ def apply():
         user = _user(self.context.get('request'))
         if not is_annotator(user):
             return ret
-        for key in ret:
-            if key not in TASK_FIELDS:
-                ret[key] = None
+        for key, value in ret.items():
+            if key not in TASK_FIELDS:  # blank, keeping the type: the front end maps over lists
+                ret[key] = type(value)() if isinstance(value, (list, dict, str, int, float)) else None
         # shortcut: two queries per row (pages are at most 100 rows); fine for the Data Manager page
         own = list(obj.annotations.filter(completed_by=user).values_list('was_cancelled', flat=True))
         if 'annotations' in ret:

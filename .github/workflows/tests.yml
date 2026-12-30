@@ -10,32 +10,29 @@ permissions:
   contents: read
 env:
   LABEL_STUDIO_BASE_DATA_DIR: ${{ github.workspace }}/.data
+
 jobs:
-  pinned:
-    # Label Studio at the commit in UPSTREAM_COMMIT, installed from the wheel upstream-wheel.yml built
+  release:
+    # label-studio 1.23.2 from PyPI, the supported release
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-        with: {python-version: "3.12", enable-cache: true, cache-dependency-glob: UPSTREAM_COMMIT}
-      - name: Install pinned Label Studio and annocrew
-        env: {GH_TOKEN: "${{ github.token }}"}
-        run: |
-          gh release download "upstream-$(cat UPSTREAM_COMMIT)" -R "$GITHUB_REPOSITORY" -D dl
-          uv venv && uv pip install -r dl/requirements.txt dl/*.whl -e '.[test]'
+        with: {python-version: "3.12", enable-cache: true}
+      - run: uv venv && uv pip install 'label-studio==1.23.2' -e '.[test]'
       - name: Tests with annocrew on
         run: uv run --no-sync pytest -p no:logging
       - name: Isolation tests with annocrew off (every leak test must fail)
-        run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py
+        run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py
 
   readme:
-    # A fresh install that follows the README's commands, then the demo, the server and a manager login
+    # A fresh install with the README's commands, then the demo, the server and a manager login
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env: {GH_TOKEN: "${{ github.token }}", LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
+    env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,15 +40,17 @@ jobs:
       - name: Install as the README says
         run: |
           python3 -m venv .venv && . .venv/bin/activate
-          gh release download "upstream-$(cat UPSTREAM_COMMIT)" -D ls-build
-          pip install -q -r ls-build/requirements.txt ls-build/label_studio-*.whl
+          pip install -q label-studio==1.23.2
           pip install -q .
-      - name: Demo, server, manager login
+      - name: Demo, server on 127.0.0.1 only, manager login
         run: |
           . .venv/bin/activate
           annocrew demo
-          annocrew start --no-browser --port 8080 > server.log 2>&1 &
+          annocrew start --no-browser --internal-host 127.0.0.1 --port 8080 > server.log 2>&1 &
           for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
+          ss -ltn | grep ':8080 '
+          ss -ltn | grep -q '127.0.0.1:8080 ' && ! ss -ltn | grep -qE '(0.0.0.0|\*|\[::\]):8080 '
+          ! curl -s -m 3 -o /dev/null "http://$(hostname -I | awk '{print $1}'):8080/user/login/"   # not reachable from the network
           c="-s -b jar -c jar"
           curl $c -o /dev/null localhost:8080/user/login/
           curl $c -o /dev/null -w '%{http_code}\n' -H "X-CSRFToken: $(awk '/csrftoken/{print $7}' jar)" \
@@ -59,7 +58,7 @@ jobs:
           curl $c localhost:8080/projects/ > projects.html
           grep -q 'Team: assign' projects.html
           js=$(grep -o 'src="/react-app/main[^"]*"' projects.html | cut -d'"' -f2)
-          curl -sf -o /dev/null "localhost:8080$js"   # the front end is in the build
+          curl -sf -o /dev/null "localhost:8080$js"   # the front end is in the release
           curl $c localhost:8080/annocrew/projects/1/agreement/ | grep -q 'Krippendorff'
       - if: failure()
         run: tail -50 server.log
@@ -79,6 +78,6 @@ jobs:
           mkdir upstream && curl -sL https://codeload.github.com/HumanSignal/label-studio/tar.gz/refs/heads/develop \
             | tar -xz -C upstream --strip-components=1 --exclude='*/web' --exclude='*/docs'
           (cd upstream && uv export --frozen --no-hashes --no-emit-project -o ../req.txt)
-          uv venv && uv pip install -r req.txt -e '.[test]' && uv pip install --no-deps ./upstream
+          uv venv && uv pip install -r req.txt && uv pip install --no-deps ./upstream && uv pip install -e '.[test]'
       - run: uv run --no-sync pytest -p no:logging
-      - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py
+      - run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py

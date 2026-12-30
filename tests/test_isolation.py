@@ -325,6 +325,23 @@ def test_project_settings_closed(world, b, boss):
 
 
 @leak
+def test_project_hides_task_data_credentials(world, b, boss):
+    world.project.task_data_login, world.project.task_data_password = 'reader', 'secret'
+    world.project.save()
+    assert 'secret' not in json.dumps(b.get(f'/api/projects/{world.project.id}/').json())
+    assert 'secret' not in json.dumps(b.get('/api/projects/').json())
+    assert boss.get(f'/api/projects/{world.project.id}/').json()['task_data_password'] == 'secret'
+
+
+@leak
+def test_member_list_is_only_themselves(world, b, boss):
+    assert [u['id'] for u in b.get(f'/api/users/?project={world.project.id}').json()] == [world.b.id]
+    assert b.get(f'/api/users/{world.a.id}/').status_code == 403
+    assert boss.get(f'/api/users/{world.a.id}/').status_code == 200
+    assert len(boss.get('/api/users/').json()) == 3
+
+
+@leak
 def test_organization_hides_invite_token_and_members(world, b, boss):
     url = f'/api/organizations/{world.project.organization_id}'
     body = b.get(url).json()
@@ -398,6 +415,8 @@ def test_every_unlisted_api_route_is_closed(world):
         assert f'{view.__module__}.{view.__name__}' == name, url
         tested += 1
         for method in ('get', 'post', 'patch', 'delete'):
+            if (name, method, url) == ('users.api.UserAPI', 'get', '/api/users/'):
+                continue  # listed, reduced to the requester: test_member_list_is_only_themselves
             status = getattr(client, method)(url, {}, format='json').status_code
             if status != 403:
                 open_routes.append((method, url, name, status))
@@ -429,3 +448,8 @@ def test_annotator_keeps_own_work(world):
     assert a.get('/data/' + world.files['a']).status_code == 200
     resp = a.post(f'/api/tasks/{world.t_a.id}/annotations/', {'result': RESULT}, format='json')
     assert resp.status_code == 201
+    # what the 1.23.2 labeling screen sends, as captured in the browser
+    body = {'lead_time': 153.0, 'result': RESULT, 'draft_id': 0, 'parent_prediction': None, 'parent_annotation': None,
+            'started_at': '2026-12-30T01:13:20.032Z', 'project': str(world.project.id)}  # fmt: skip
+    resp = a.post(f'/api/tasks/{world.t_ab.id}/annotations?project={world.project.id}', body, format='json')
+    assert resp.status_code == 201, resp.content

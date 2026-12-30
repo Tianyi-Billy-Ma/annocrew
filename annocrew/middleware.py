@@ -41,6 +41,7 @@ ANNOTATOR_VIEWS = {
     'io_storages.localfiles.views.localfiles_data': READ,
     'io_storages.proxy_api.TaskResolveStorageUri': READ,
     'users.api.UserWhoAmIAPI': READ,
+    'users.api.UserAPI.list': READ,  # GET /api/users only, reduced to the requester (see process_view)
     'users.api.UserHotkeysAPI': WRITE,
     'users.api.UserGetTokenAPI': READ,
     'users.api.UserResetTokenAPI': WRITE,
@@ -141,7 +142,7 @@ def _check_work(request, user, kind, kwargs):
     if kind == 'annotation-create':
         body.pop('completed_by', None)  # upstream then sets the requester
     for key, value in true.items():
-        if key in body and body[key] != value:
+        if key in body and str(body[key]) != str(value):  # the labeling screen sends "project": "1"
             return _forbidden(f'"{key}" cannot be set')
     if body.get('ground_truth'):
         return _forbidden('"ground_truth" is for managers')
@@ -155,7 +156,9 @@ def _check_work(request, user, kind, kwargs):
     return None
 
 
-def _strip(data, view):
+def _strip(data, view, user):
+    if view == 'users.api.UserAPI':  # the member list, reduced to the annotator themselves
+        return [u for u in data if isinstance(u, dict) and u.get('id') == user.id] if isinstance(data, list) else []
     if view == 'organizations.api.OrganizationAPI' and isinstance(data, dict):
         return {k: v for k, v in data.items() if k in ORGANIZATION_FIELDS}
     projects = data.get('results', [data]) if isinstance(data, dict) else data
@@ -173,7 +176,7 @@ class AnnotatorGate:
         response = self.get_response(request)
         view = getattr(request, '_annocrew_strip', None)
         if view and response.status_code == 200 and response.get('Content-Type', '').startswith('application/json'):
-            response.content = json.dumps(_strip(json.loads(response.content), view))
+            response.content = json.dumps(_strip(json.loads(response.content), view, request._annocrew_user))
         return response
 
     def process_view(self, request, view_func, view_args, view_kwargs):
@@ -191,12 +194,15 @@ class AnnotatorGate:
 
             project = request.GET.get('project')
             return None if project and not View.objects.filter(project_id=project).exists() else _forbidden()
+        if name == 'users.api.UserAPI' and request.method == 'GET' and 'pk' not in view_kwargs:
+            name = 'users.api.UserAPI.list'  # the Data Manager reads it for avatars; answered with only themselves
         if request.method not in ANNOTATOR_VIEWS.get(name, ()):
             return _forbidden()
         if name in WORK_VIEWS:
             return _check_work(request, user, WORK_VIEWS[name], view_kwargs)
-        if name in ('organizations.api.OrganizationAPI', 'projects.api.ProjectAPI', 'projects.api.ProjectListAPI'):
-            request._annocrew_strip = name
+        if name in ('organizations.api.OrganizationAPI', 'projects.api.ProjectAPI', 'projects.api.ProjectListAPI',
+                    'users.api.UserAPI.list'):  # fmt: skip
+            request._annocrew_strip, request._annocrew_user = name.removesuffix('.list'), user
         from tasks.models import Task
 
         if name == 'io_storages.localfiles.views.localfiles_data':
