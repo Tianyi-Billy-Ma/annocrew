@@ -11,7 +11,6 @@ from tests.fixtures import RESULT, client_for, world  # noqa: F401
 
 AUTHS = ['session', 'token', 'jwt']
 leak = pytest.mark.leak
-DENIED = (403, 404)
 
 
 @pytest.fixture(params=AUTHS)
@@ -46,15 +45,15 @@ def task_ids(resp):
 
 @leak
 def test_task_detail(world, b, owner):
-    assert b.get(f'/api/tasks/{world.t_a.id}/').status_code in DENIED
+    assert b.get(f'/api/tasks/{world.t_a.id}/').status_code == 403
     assert owner.get(f'/api/tasks/{world.t_a.id}/').status_code == 200
     assert b.get(f'/api/tasks/{world.t_b.id}/').status_code == 200
 
 
 @leak
 def test_task_change_and_delete(world, b, boss):
-    assert b.patch(f'/api/tasks/{world.t_a.id}/', {'data': {'text': 'x'}}, format='json').status_code in DENIED
-    assert b.delete(f'/api/tasks/{world.t_a.id}/').status_code in DENIED
+    assert b.patch(f'/api/tasks/{world.t_a.id}/', {'data': {'text': 'x'}}, format='json').status_code == 403
+    assert b.delete(f'/api/tasks/{world.t_a.id}/').status_code == 403
     world.t_a.refresh_from_db()
     assert world.t_a.data['text'] == 'A only'
     assert boss.patch(f'/api/tasks/{world.t_a.id}/', {'data': {'text': 'x'}}, format='json').status_code == 200
@@ -72,7 +71,7 @@ def test_data_manager_list_and_counts(world, b):
 @leak
 def test_project_task_list(world, b, boss):
     resp = b.get(f'/api/projects/{world.project.id}/tasks/')
-    assert resp.status_code in DENIED or {t['id'] for t in resp.json()} <= world.b_ids
+    assert resp.status_code == 403
     assert {t['id'] for t in boss.get(f'/api/projects/{world.project.id}/tasks/').json()} == world.all_ids
 
 
@@ -196,7 +195,7 @@ def test_queue_includes_shared_tasks_others_finished(world, b):
 
 @leak
 def test_annotation_list(world, b, owner):
-    assert b.get(f'/api/tasks/{world.t_a.id}/annotations/').status_code in DENIED
+    assert b.get(f'/api/tasks/{world.t_a.id}/annotations/').status_code == 403
     assert len(owner.get(f'/api/tasks/{world.t_a.id}/annotations/').json()) == 1
     resp = b.get(f'/api/tasks/{world.t_ab.id}/annotations/')
     assert resp.status_code == 200 and resp.json() == []
@@ -224,9 +223,9 @@ def test_task_rows_carry_only_listed_fields(world, b):
 @leak
 def test_annotation_detail_and_change(world, b, owner):
     for ann in (world.ann_a, world.ann_a_shared):
-        assert b.get(f'/api/annotations/{ann.id}/').status_code in DENIED
-        assert b.patch(f'/api/annotations/{ann.id}/', {'result': []}, format='json').status_code in DENIED
-        assert b.delete(f'/api/annotations/{ann.id}/').status_code in DENIED
+        assert b.get(f'/api/annotations/{ann.id}/').status_code == 403
+        assert b.patch(f'/api/annotations/{ann.id}/', {'result': []}, format='json').status_code == 403
+        assert b.delete(f'/api/annotations/{ann.id}/').status_code == 403
     world.ann_a.refresh_from_db()
     assert world.ann_a.result == RESULT
     for ann in (world.ann_a, world.ann_a_shared):
@@ -238,7 +237,7 @@ def test_annotation_detail_and_change(world, b, owner):
 @leak
 def test_create_annotation_on_others_task(world, b, owner):
     resp = b.post(f'/api/tasks/{world.t_a.id}/annotations/', {'result': RESULT}, format='json')
-    assert resp.status_code in DENIED
+    assert resp.status_code == 403
     assert world.t_a.annotations.count() == 1
     assert owner.post(f'/api/tasks/{world.t_a.id}/annotations/', {'result': RESULT}, format='json').status_code == 201
 
@@ -313,11 +312,11 @@ def test_draft_cannot_forge(world, b, field):
 @leak
 def test_drafts(world, b, owner):
     for draft in (world.draft_a, world.draft_a_shared):
-        assert b.get(f'/api/drafts/{draft.id}/').status_code in DENIED
-        assert b.patch(f'/api/drafts/{draft.id}/', {'result': []}, format='json').status_code in DENIED
+        assert b.get(f'/api/drafts/{draft.id}/').status_code == 403
+        assert b.patch(f'/api/drafts/{draft.id}/', {'result': []}, format='json').status_code == 403
         assert owner.get(f'/api/drafts/{draft.id}/').status_code == 200
         assert owner.patch(f'/api/drafts/{draft.id}/', {'result': []}, format='json').status_code == 200
-    assert b.get(f'/api/tasks/{world.t_a.id}/drafts').status_code in DENIED
+    assert b.get(f'/api/tasks/{world.t_a.id}/drafts').status_code == 403
     assert len(owner.get(f'/api/tasks/{world.t_a.id}/drafts').json()) == 1
     resp = b.get(f'/api/tasks/{world.t_ab.id}/drafts')
     assert resp.status_code == 200 and resp.json() == []
@@ -337,7 +336,7 @@ def test_predictions(world, b, boss):
     for url in (f'/api/predictions/{world.pred_a.id}/', f'/api/predictions/?task={world.t_a.id}',
                 f'/api/predictions/?project={world.project.id}'):  # fmt: skip
         resp = b.get(url)
-        assert resp.status_code in DENIED or resp.json() == []
+        assert resp.status_code == 403
         assert boss.get(url).status_code == 200 and boss.get(url).json()
 
 
@@ -356,7 +355,7 @@ def test_bulk_actions(world, b):
 @leak
 def test_export(world, b, boss):
     for url in (f'/api/projects/{world.project.id}/export?exportType=JSON', f'/api/projects/{world.project.id}/export/files'):
-        assert b.get(url).status_code in DENIED
+        assert b.get(url).status_code == 403
         assert boss.get(url).status_code == 200
 
 
@@ -365,10 +364,10 @@ def test_export_snapshots(world, b):
     from data_export.models import Export
 
     snap = Export.objects.create(project=world.project, created_by=world.manager, title='s')
-    assert b.get(f'/api/projects/{world.project.id}/exports/').status_code in DENIED
-    assert b.post(f'/api/projects/{world.project.id}/exports/', {}, format='json').status_code in DENIED
-    assert b.get(f'/api/projects/{world.project.id}/exports/{snap.id}').status_code in DENIED
-    assert b.get(f'/api/projects/{world.project.id}/exports/{snap.id}/download').status_code in DENIED
+    assert b.get(f'/api/projects/{world.project.id}/exports/').status_code == 403
+    assert b.post(f'/api/projects/{world.project.id}/exports/', {}, format='json').status_code == 403
+    assert b.get(f'/api/projects/{world.project.id}/exports/{snap.id}').status_code == 403
+    assert b.get(f'/api/projects/{world.project.id}/exports/{snap.id}/download').status_code == 403
     assert Export.objects.count() == 1
     boss = client_for(world.manager, 'session')
     assert boss.get(f'/api/projects/{world.project.id}/exports/').status_code == 200
@@ -452,13 +451,13 @@ def test_cloud_storage_files(world, b, owner):
 @leak
 def test_webhooks_closed(world, b, boss):
     hook = {'url': 'https://example.com/hook', 'send_payload': True, 'project': world.project.id}
-    assert b.post('/api/webhooks/', hook, format='json').status_code in DENIED
+    assert b.post('/api/webhooks/', hook, format='json').status_code == 403
     assert boss.post('/api/webhooks/', hook, format='json').status_code == 201
 
 
 @leak
 def test_project_settings_closed(world, b, boss):
-    assert b.patch(f'/api/projects/{world.project.id}/', {'title': 'mine'}, format='json').status_code in DENIED
+    assert b.patch(f'/api/projects/{world.project.id}/', {'title': 'mine'}, format='json').status_code == 403
     assert boss.patch(f'/api/projects/{world.project.id}/', {'title': 'mine'}, format='json').status_code == 200
 
 
