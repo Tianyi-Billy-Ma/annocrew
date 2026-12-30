@@ -4,6 +4,13 @@ import os
 import sys
 
 
+def server_args(argv):
+    """Listen on this machine only unless --internal-host says otherwise (upstream's default is 0.0.0.0)."""
+    if any(a == '--internal-host' or a.startswith('--internal-host=') for a in argv):
+        return argv
+    return [*argv, '--internal-host', '127.0.0.1']
+
+
 def main():
     os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'annocrew.settings')
     if sys.argv[1:2] == ['demo']:
@@ -16,4 +23,5 @@ def main():
         return
     from label_studio.server import main as label_studio_main
 
+    sys.argv[1:] = server_args(sys.argv[1:])
     label_studio_main()

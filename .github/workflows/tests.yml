@@ -32,11 +32,14 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: {python: ["3.10", "3.11", "3.12", "3.13", "3.14"]}  # probe: trimmed to the supported ends
     env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: {python-version: "3.12"}
+        with: {python-version: "${{ matrix.python }}"}
       - name: Install as the README says
         run: |
           python3 -m venv .venv && . .venv/bin/activate
@@ -46,7 +49,7 @@ jobs:
         run: |
           . .venv/bin/activate
           annocrew demo
-          annocrew start --no-browser --internal-host 127.0.0.1 --port 8080 > server.log 2>&1 &
+          annocrew start --no-browser --port 8080 > server.log 2>&1 &
           for i in $(seq 60); do curl -sf -o /dev/null localhost:8080/user/login/ && break; sleep 2; done
           ss -ltn | grep ':8080 '
           ss -ltn | grep -q '127.0.0.1:8080 ' && ! ss -ltn | grep -qE '(0.0.0.0|\*|\[::\]):8080 '

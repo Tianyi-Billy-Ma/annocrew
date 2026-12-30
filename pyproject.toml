@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Task assignment, annotator isolation and inter-annotator agreement for Label Studio Community"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 # The supported release. annocrew refuses to start on another one unless
 # ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1 is set (see README).
 dependencies = ["label-studio==1.23.2"]

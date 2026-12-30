@@ -56,3 +56,17 @@ def test_sign_up_needs_the_invite_link(world):
     token = world.project.organization.token
     assert anonymous.post(f'/user/signup/?token={token}', form).status_code == 302
     assert User.objects.filter(email='stranger@example.com').exists()
+
+
+@pytest.mark.parametrize('argv, host', [
+    ([], '127.0.0.1'),
+    (['start', '--no-browser', '--port', '8080'], '127.0.0.1'),
+    (['start', '--internal-host', '0.0.0.0'], '0.0.0.0'),
+    (['start', '--internal-host=0.0.0.0'], '0.0.0.0'),
+])  # fmt: skip
+def test_server_listens_only_on_this_machine_by_default(argv, host):
+    from label_studio.core.argparser import parse_input_args
+
+    from annocrew.cli import server_args
+
+    assert parse_input_args(server_args(argv)).internal_host == host
