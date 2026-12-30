@@ -1,0 +1,2 @@
+# setuptools adds tests/test*.py by default, without the conftest and fixtures they need; the tests live in the repository
+prune tests
