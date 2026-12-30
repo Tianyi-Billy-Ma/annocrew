@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: {python: ["3.10", "3.11", "3.12", "3.13", "3.14"]}  # probe: trimmed to the supported ends
+      matrix: {python: ["3.10", "3.13"]}  # the lowest and highest supported (3.11, 3.12 also passed; 3.14 fails)
     env: {LABEL_STUDIO_BASE_DATA_DIR: "${{ github.workspace }}/demo-data"}
     steps:
       - uses: actions/checkout@v4

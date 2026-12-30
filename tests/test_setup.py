@@ -70,3 +70,11 @@ def test_server_listens_only_on_this_machine_by_default(argv, host):
     from annocrew.cli import server_args
 
     assert parse_input_args(server_args(argv)).internal_host == host
+
+
+def test_python_range_is_the_tested_one():
+    import tomllib
+    from pathlib import Path
+
+    project = tomllib.loads((Path(__file__).parents[1] / 'pyproject.toml').read_text())['project']
+    assert project['requires-python'] == '>=3.10,<3.14'

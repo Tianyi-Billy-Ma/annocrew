@@ -1,7 +1,8 @@
 """The only upstream code annocrew replaces (wraps, calling the original). Counted in the README.
 
-Upstream has no per-user hook at these six points, so an annotator would otherwise see tasks
-assigned to others, or other annotators' work on a task they share, or miss tasks assigned to them.
+Upstream has no per-user hook at these seven points, so an annotator would otherwise see tasks
+assigned to others, or other annotators' work on a task they share, or miss tasks assigned to them, or share one
+set of Data Manager tabs (and so filters) with everyone.
 """
 
 import inspect
@@ -11,7 +12,7 @@ import re
 import data_manager.actions.next_task as next_task_action
 import projects.api
 import projects.functions.next_task as next_task_functions
-from data_manager.api import TaskPagination
+from data_manager.api import TaskPagination, ViewAPI
 from data_manager.managers import PreparedTaskManager
 from data_manager.prepare_params import Filters
 from data_manager.serializers import DataManagerTaskSerializer
@@ -28,6 +29,7 @@ TARGETS = [
     # 1.23.2 narrows drafts in filter_queryset (get_queryset is inherited); develop moved it to get_queryset
     (AnnotationDraftListAPI, next((a for a in ('filter_queryset', 'get_queryset') if a in AnnotationDraftListAPI.__dict__), 'filter_queryset')),
     (next_task_functions, 'get_next_task'),
+    (ViewAPI, 'get_queryset'),
 ]
 SUPPORTED = '1.23.2'
 # The one override: try another release anyway (the hook checks below still run). The daily develop job sets it.
@@ -205,3 +207,20 @@ def apply():
 
     for module in NEXT_TASK_USERS:
         module.get_next_task = get_next_task_assigned
+
+    # 7. Data Manager tabs: each annotator has their own (the Data Manager saves filters into the open
+    #    tab); managers keep the shared ones, without every annotator's tabs in their tab bar.
+    views = ViewAPI.get_queryset
+
+    def views_by_role(self):
+        from django.db.models import Q
+
+        queryset, user = views(self), self.request.user
+        if is_annotator(user):
+            return queryset.filter(user=user)
+        org = user.active_organization
+        not_annotators = (Q(user__isnull=True) | Q(user__is_superuser=True) | Q(user_id=getattr(org, 'created_by_id', None))
+                          | Q(user__annocrew_manager__isnull=False))  # fmt: skip
+        return queryset.filter(not_annotators)
+
+    ViewAPI.get_queryset = views_by_role

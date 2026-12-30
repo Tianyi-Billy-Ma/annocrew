@@ -490,14 +490,34 @@ def test_organization_hides_invite_token_and_members(world, b, boss):
 
 @leak
 def test_data_manager_tabs(world):
-    """Tabs are shared per project: an annotator may create the first one (the Data Manager does that
-    on first load), but not add to or change the manager's tabs."""
-    b = client_for(world.b, 'session')
-    url = f'/api/dm/views?project={world.project.id}'
-    resp = b.post(url, {'project': world.project.id, 'data': {}}, format='json')
-    assert resp.status_code == 201
-    assert b.post(url, {'project': world.project.id, 'data': {}}, format='json').status_code == 403
-    assert b.patch(f'/api/dm/views/{resp.json()["id"]}?project={world.project.id}', {'data': {}}, format='json').status_code == 403
+    """Each annotator has their own tabs (the Data Manager saves filters into the open tab); they
+    cannot see, change or remove anyone else's, and managers' tab bars do not fill up with theirs."""
+    from data_manager.models import View
+
+    b, boss = client_for(world.b, 'session'), client_for(world.manager, 'session')
+    q = f'?project={world.project.id}'
+    shared = boss.post('/api/dm/views' + q, {'project': world.project.id, 'data': {'title': 'M'}}, format='json')
+    assert shared.status_code == 201
+    shared = shared.json()['id']
+    mine = b.post('/api/dm/views' + q, {'project': world.project.id, 'data': {'title': 'B'}}, format='json')
+    assert mine.status_code == 201
+    mine = mine.json()['id']
+    assert b.post('/api/dm/views' + q, {'project': world.project.id, 'data': {}}, format='json').status_code == 201
+    assert {v['id'] for v in b.get('/api/dm/views' + q).json()} == set(View.objects.filter(user=world.b).values_list('id', flat=True))
+    assert [v['id'] for v in boss.get('/api/dm/views' + q).json()] == [shared]
+    # B filters in their own tab; the body cannot hand the tab to someone else or move it
+    tab = {'data': {'title': 'B', 'filters': {'conjunction': 'and', 'items': []}}, 'user': world.manager.id}
+    assert b.patch(f'/api/dm/views/{mine}{q}', tab, format='json').status_code == 200
+    assert View.objects.get(pk=mine).user_id == world.b.id
+    assert b.patch(f'/api/dm/views/{mine}', {'project': world.p2.id}, format='json').status_code == 403
+    assert View.objects.get(pk=mine).project_id == world.project.id
+    # the manager's tab: not B's to change, remove or reset (404: B's tab list does not contain it)
+    assert b.get(f'/api/dm/views/{shared}{q}').status_code == 404
+    assert b.patch(f'/api/dm/views/{shared}{q}', {'data': {'title': 'x'}}, format='json').status_code == 404
+    assert b.delete(f'/api/dm/views/{shared}{q}').status_code == 404
+    assert b.delete('/api/dm/views/reset' + q).status_code == 204
+    assert View.objects.get(pk=shared).data == {'title': 'M'} and not View.objects.filter(user=world.b).exists()
+    assert boss.patch(f'/api/dm/views/{shared}{q}', {'data': {'title': 'x'}}, format='json').status_code == 200
 
 
 @leak
