@@ -24,15 +24,17 @@ Status: early MVP. Read [Known gaps](https://github.com/Tianyi-Billy-Ma/annocrew
 | Current `develop` | Tested daily in CI, with the override below. The job turns red when upstream breaks annocrew. |
 | Anything else | annocrew refuses to start. |
 
-The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew with `pip install --no-deps annocrew` next to it). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
+The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew next to it with `pip install --no-deps "git+https://github.com/Tianyi-Billy-Ma/annocrew.git"`). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
 
 ## Install and try the demo
 
-Install annocrew into a Python 3.12 or 3.13 virtual environment. It pulls in label-studio 1.23.2. Python 3.10 and 3.11 also work. Python 3.14 does not: label-studio 1.23.2 pins a `django-environ` that fails to import on it.
+annocrew is not on PyPI yet, so install it from GitHub. Until this README says otherwise, a package named `annocrew` on PyPI is not ours; do not install it.
+
+Install annocrew into a Python 3.12 or 3.13 virtual environment. You need git, but not the GitHub CLI. It pulls in label-studio 1.23.2. Python 3.10 and 3.11 also work. Python 3.14 does not: label-studio 1.23.2 pins a `django-environ` that fails to import on it.
 
 ```sh
 python3.12 -m venv .venv && . .venv/bin/activate   # or python3.13; a plain python3 may be 3.14, which fails
-pip install annocrew
+pip install "git+https://github.com/Tianyi-Billy-Ma/annocrew.git"
 
 export LABEL_STUDIO_BASE_DATA_DIR="$PWD/demo-data"   # the database and uploads go here
 annocrew demo                                         # 1 manager, 3 annotators, 12 made-up texts
@@ -46,7 +48,7 @@ Then open http://localhost:8080. `annocrew start` listens on 127.0.0.1 only unle
 
 To see isolation, sign in as two annotators in two separate browser profiles, since sessions are per browser. Each annotator sees only their own tasks, and neither sees the other's annotations on the tasks they share.
 
-`annocrew` takes the same arguments as the `label-studio` command (`annocrew start`, `annocrew user ...`, and so on). It only selects annocrew's settings (`DJANGO_SETTINGS_MODULE=annocrew.settings`). Running `label-studio` directly starts plain Label Studio **without** isolation.
+`annocrew` takes the same arguments as the `label-studio` command (`annocrew start`, `annocrew user ...`, and so on). It only selects annocrew's settings (`DJANGO_SETTINGS_MODULE=annocrew.settings`). Running `label-studio` directly starts plain Label Studio **without** isolation. (With sentry-sdk 3, plain `label-studio` 1.23.2 starts only with `SENTRY_DSN=""`.)
 
 **For a real team**, do not use the demo users. Run behind HTTPS, and choose who can reach the server. `--internal-host 0.0.0.0` listens on every network interface. (Plain `label-studio start` listens on every interface by default.)
 
@@ -173,8 +175,12 @@ These are things annotators can still see, things they cannot do, and things the
   - review workflows, comments and SSO;
   - anything outside the Label Studio API, such as the Django admin, which is for staff only;
   - manager-set webhooks and exports, which carry everyone's work by design.
+- **Signed out right after signing in.** Rarely, submitting Label Studio's login form just as the page sends its analytics beacon, about two seconds after it loads, signs you straight out again (plain Label Studio too); sign in again, or set `COLLECT_ANALYTICS=false` to turn the beacon off.
 - **Untested setups.** Postgres, multiple organizations, and a production server or a reverse proxy in front of annocrew are untested. The tests and CI use SQLite, one organization and `annocrew start` with no proxy.
-- **Upstream telemetry.** annocrew adds none. Label Studio's front end sends error reports to Sentry, which the browser check showed. The server checks PyPI for a newer version at start-up. Label Studio has its own analytics setting, `COLLECT_ANALYTICS`.
+- **Upstream telemetry.** annocrew adds none; all of this comes from Label Studio 1.23.2.
+  - With `COLLECT_ANALYTICS` on, which is the default, the login and sign-up pages load Google Analytics and a hidden `labelstud.io/track` iframe that loads more third-party trackers (Google, Facebook, LinkedIn, X, TikTok and others). The pages also send an analytics beacon, and the server sends usage logs of some requests to `tele.labelstud.io`. `COLLECT_ANALYTICS=false` turns all of this off.
+  - `COLLECT_ANALYTICS=false` does not turn off the rest. The front end still sends error reports to Sentry; `FRONTEND_SENTRY_DSN=""` stops them. At start-up the server checks PyPI for a newer Label Studio; `LATEST_VERSION_CHECK=false` stops that. The login page's tips still make the server fetch a file from `raw.githubusercontent.com`, and no setting stops that.
+  - `annocrew start` does not turn on Label Studio's server-side Sentry reporting, while plain `label-studio start` does. Do not set `SENTRY_DSN` to turn it on: with sentry-sdk 3, which pip installs today, Label Studio 1.23.2 then fails to start.
 
 ## Out of scope
 
@@ -196,7 +202,7 @@ pytest --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py  # an
 CI ([`.github/workflows/tests.yml`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/.github/workflows/tests.yml)) runs on every pull request:
 
 - both suites against label-studio 1.23.2;
-- a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as `pip install annocrew` would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
+- a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as the README's install from GitHub would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
 - a browser walkthrough in Chromium ([`browser/walkthrough.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/browser/walkthrough.py)): an annotator signs in, presses **Label All Tasks**, submits, moves on, updates an earlier annotation, reaches the end of the queue and filters by ID; then the manager's agreement page must match the numbers computed from the manager's export.
 
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)

@@ -23,11 +23,20 @@ SUBMIT = 'button[aria-label="Submit current annotation"]'
 
 def sign_in(browser, email):
     page = browser.new_context(viewport={'width': 1400, 'height': 900}).new_page()
+    finished = []
+    page.on('requestfinished', lambda r: finished.append(r.url))
+    # Label Studio sets the session cookie again on every response, from the cookie the request carried. The login
+    # page's analytics beacon, sent 2 s after it loads, outlives the page: answered after the login, it puts the
+    # signed-out cookie back. So sign in only once it has been answered.
     page.goto(f'{BASE}/user/login/')
+    if page.evaluate('window.APP_SETTINGS.collect_analytics') and not any('/__lsa/' in u for u in finished):
+        page.wait_for_event('requestfinished', lambda r: '/__lsa/' in r.url)
     page.fill('input[name=email]', email)
     page.fill('input[name=password]', 'annocrew-demo')
     page.click('button.login-button')
     page.wait_for_url(lambda url: '/user/login' not in url)
+    who = page.request.get(f'{BASE}/api/current-user/whoami')
+    assert who.status == 200, (email, who.status, who.text())  # a 401 body also has an "id"
     return page
 
 
