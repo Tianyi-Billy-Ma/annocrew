@@ -135,14 +135,14 @@ def test_data_manager_filters_on_data_and_id(world, b):
 
 @leak
 def test_data_manager_hidden_column_in_child_filter_is_dropped(world, b):
-    from data_manager.prepare_params import Filter
+    from data_manager.prepare_params import PrepareParams
 
     task_id = {'filter': 'filter:tasks:id', 'operator': 'greater', 'type': 'Number', 'value': 0}
     probe = {'filter': 'filter:tasks:total_annotations', 'operator': 'greater_or_equal', 'type': 'Number', 'value': 1}
     assert _filtered(b, world, {**task_id, 'child_filter': probe}) == world.b_ids
     deeper = {**task_id, 'child_filter': {**task_id, 'child_filter': probe}}
     try:
-        Filter(**deeper)
+        PrepareParams(project=world.project.id, filters={'conjunction': 'and', 'items': [deeper]})
     except ValueError:  # upstream develop refuses a child inside a child outright (1.23.2 accepts it)
         return
     assert _filtered(b, world, deeper) == world.b_ids
