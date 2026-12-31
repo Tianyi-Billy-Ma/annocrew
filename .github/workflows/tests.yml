@@ -125,6 +125,132 @@ jobs:
         uses: actions/upload-artifact@v4
         with: {name: walkthrough-failure, path: "walkthrough-failure-*.png", if-no-files-found: ignore}
 
+  deploy:
+    # deploy/ started as deploy/README.md says (PostgreSQL, uWSGI, Caddy with HTTPS on a self-signed certificate),
+    # with the wheel built from this pull request in place of annocrew from PyPI. Then the walkthrough and
+    # tests/proxy_check.py through the proxy, and the file checks straight against the app, past the proxy.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: {run: {working-directory: deploy}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Build the wheel into deploy/
+        working-directory: .
+        run: pip install -q build && python -m build --wheel --outdir deploy/
+      - name: Refuses to start without its passwords and secret key
+        run: |
+          if docker compose up --no-start 2> refused.txt; then echo 'started without .env'; exit 1; fi
+          cat refused.txt
+          grep -q 'required variable' refused.txt
+      - name: Start, as deploy/README.md says
+        run: |
+          umask 077
+          printf 'ANNOCREW_DOMAIN=localhost\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=%s\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(ls annocrew-*.whl)" > .env
+          docker compose up -d --build
+          for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
+          curl -skf -o /dev/null https://localhost/user/login/
+          docker compose exec -T app pip show annocrew | grep -x 'Version: 0.2.0'
+          # from outside, only the proxy answers: not uWSGI, not PostgreSQL
+          if curl -s -m 3 -o /dev/null http://localhost:8000/; then echo 'uWSGI is published'; exit 1; fi
+          if timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/5432' 2>/dev/null; then echo 'PostgreSQL is published'; exit 1; fi
+      - name: Demo data (CI only), and a first manager made as deploy/README.md says
+        run: |
+          docker compose exec -T app annocrew demo
+          pw=$(openssl rand -hex 16)
+          docker compose exec -T app annocrew init --username owner@example.com --password "$pw"
+          c="-sk -b jar -c jar"
+          curl $c -o /dev/null https://localhost/user/login/
+          curl $c -o /dev/null -w '%{http_code}\n' -H "X-CSRFToken: $(awk '/csrftoken/{print $7}' jar)" -H 'Origin: https://localhost' \
+            -d email=owner@example.com --data-urlencode "password=$pw" https://localhost/user/login/ | grep -qx 302
+          curl $c -o /dev/null -w '%{http_code}\n' https://localhost/annocrew/ | grep -qx 200
+          rm jar
+      - name: Browser walkthrough through the proxy
+        run: |
+          pip install -q --no-deps annocrew-*.whl && pip install -q defusedxml playwright && playwright install --with-deps chromium
+          python ../browser/walkthrough.py https://localhost
+      - name: Through the proxy - cookies, CSRF, redirects, links, static files, manager pages, invite, files
+        run: python ../tests/proxy_check.py https://localhost
+      - name: Files straight from the app, past the proxy
+        run: |
+          docker run --rm --network annocrew_default -v "$GITHUB_WORKSPACE:/w:ro" -w /w/deploy --entrypoint python \
+            annocrew-app ../tests/proxy_check.py --direct http://app:8000 localhost
+      - if: failure()
+        run: docker compose logs --tail 60
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: {name: deploy-walkthrough-failure, path: "deploy/walkthrough-failure-*.png", if-no-files-found: ignore}
+
+  upgrade:
+    # A team made with annocrew 0.1.0 from PyPI in deploy/, upgraded as deploy/README.md says to the wheel
+    # built from this pull request: the same assignments and roles. Then its backup and restore.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults: {run: {working-directory: deploy}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: Build the wheel into deploy/
+        working-directory: .
+        run: pip install -q build && python -m build --wheel --outdir deploy/
+      - name: A team on annocrew 0.1.0
+        run: |
+          umask 077
+          printf 'ANNOCREW_DOMAIN=localhost\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=annocrew==0.1.0\n' \
+            "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+          docker compose up -d --build
+          for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
+          docker compose exec -T app pip show annocrew | grep -x 'Version: 0.1.0'
+          docker compose exec -T app annocrew demo   # assignments, two per task
+          docker compose exec -T app python -c 'import django; django.setup()
+          from annocrew.models import Manager; from users.models import User
+          Manager.objects.create(user=User.objects.get(email="annotator3@example.com"))'   # a role given on 0.1.0
+          docker compose exec -T app sh -c 'mkdir -p /label-studio/data/media/upload && echo kept > /label-studio/data/media/upload/backup-check.txt'
+          cat > snapshot.sh <<'EOF'
+          docker compose exec -T app python -c 'import django; django.setup()
+          from annocrew.models import Assignment, Manager
+          print(sorted(Assignment.objects.values_list("task_id", "user__email")))
+          print(sorted(Manager.objects.values_list("user__email", flat=True)))'
+          EOF
+          sh snapshot.sh > before.txt
+          grep -c example.com before.txt && grep -q annotator3 before.txt
+      - name: Upgrade to this pull request, as deploy/README.md says
+        run: |
+          sed -i "s/^ANNOCREW_PACKAGE=.*/ANNOCREW_PACKAGE=$(ls annocrew-*.whl)/" .env   # stands in for the new version
+          docker compose up -d --build
+          for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
+          docker compose exec -T app pip show annocrew | grep -x 'Version: 0.2.0'
+          sh snapshot.sh > after.txt
+          diff before.txt after.txt
+          for who in annotator3:200 annotator1:403; do
+            c="-sk -b jar -c jar"
+            curl $c -o /dev/null https://localhost/user/login/
+            curl $c -o /dev/null -H "X-CSRFToken: $(awk '/csrftoken/{print $7}' jar)" -H 'Origin: https://localhost' \
+              -d email=${who%:*}@example.com -d password=annocrew-demo https://localhost/user/login/
+            curl $c -o /dev/null -w '%{http_code}\n' https://localhost/annocrew/ | grep -qx ${who#*:}
+            rm jar
+          done
+      - name: Back up, wipe everything, restore, as deploy/README.md says
+        run: |
+          docker compose exec -T db pg_dump -U annocrew -Fc annocrew > annocrew-db.dump
+          docker compose exec -T app tar -C /label-studio/data -czf - . > annocrew-data.tar.gz
+          docker compose down -v
+          docker compose up -d --wait db
+          docker compose exec -T db pg_restore -U annocrew -d annocrew --clean --if-exists < annocrew-db.dump
+          docker compose run --rm --no-deps -T --entrypoint tar app -C /label-studio/data -xzf - < annocrew-data.tar.gz
+          docker compose up -d
+          for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
+          sh snapshot.sh > restored.txt
+          diff before.txt restored.txt
+          docker compose exec -T app cat /label-studio/data/media/upload/backup-check.txt | grep -qx kept
+      - if: failure()
+        run: docker compose logs --tail 60
+
   develop:
     # Daily early warning: current upstream develop, from source (no front end needed for API tests)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -1,6 +1,6 @@
 [project]
 name = "annocrew"
-version = "0.1.0"
+version = "0.2.0"
 description = "Task assignment, annotator isolation and inter-annotator agreement for Label Studio Community"
 readme = "README.md"
 license = "Apache-2.0"

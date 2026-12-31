@@ -8,3 +8,5 @@ __pycache__/
 ls-build/
 demo-data/
 build/
+deploy/.env
+deploy/*.whl

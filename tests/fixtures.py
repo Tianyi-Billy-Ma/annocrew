@@ -51,11 +51,16 @@ class World:
     """A project with a manager, annotators A and B, and tasks assigned to A, B, both, or nobody."""
 
     def __init__(self):
+        from core.current_request import CurrentContext
+
         from annocrew.models import Assignment
         from data_import.models import FileUpload
         from projects.models import Project
         from tasks.models import Annotation, AnnotationDraft, Prediction, Task
 
+        # upstream stamps saved annotations with the request it keeps per thread until the response is closed;
+        # the test client never closes a file response, so an earlier test's user would be stamped on ours
+        CurrentContext.clear()
         self.manager, org = make_user('manager@example.com')
         self.a, _ = make_user('a@example.com', org)
         self.b, _ = make_user('b@example.com', org)

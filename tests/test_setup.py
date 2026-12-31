@@ -80,7 +80,7 @@ def test_python_range_is_the_tested_one():
     assert project['requires-python'] == '>=3.10,<3.14'
 
 
-def test_tables_match_the_0_1_0_migration():
+def test_tables_match_the_0_1_0_migration(db):
     """0.1.0's migration still describes annocrew's tables, so a 0.1.0 database opens unchanged."""
     from django.core.management import call_command
 

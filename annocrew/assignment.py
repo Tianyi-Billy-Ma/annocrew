@@ -6,8 +6,16 @@ from django.db.models import F
 from annocrew.models import Assignment
 
 
+def _locked(tasks):
+    """The tasks, locked until the transaction ends, in id order (so two callers cannot deadlock): assignment
+    changes to the same tasks then run one after the other. SQLite ignores the lock; it has one writer at a time."""
+    return list(tasks.order_by('id').select_for_update(of=('self',)))
+
+
+@transaction.atomic
 def assign(tasks, users):
     """Returns the number of new assignments."""
+    tasks = _locked(tasks)
     have = set(Assignment.objects.filter(task__in=tasks, user__in=users).values_list('task_id', 'user_id'))
     new = [Assignment(task=t, user=u) for t in tasks for u in users if (t.id, u.id) not in have]
     Assignment.objects.bulk_create(new, ignore_conflicts=True)
@@ -30,7 +38,7 @@ def distribute(tasks, annotators, per_task):
     Returns the number of assignments made."""
     annotators = sorted(annotators, key=lambda u: u.id)
     per_task = min(per_task, len(annotators))
-    tasks = list(tasks.order_by('id'))
+    tasks = _locked(tasks)  # two managers pressing Evenly at once must not both top up a task
     current = {}
     for task_id, user_id in Assignment.objects.filter(task__in=tasks).values_list('task_id', 'user_id'):
         current.setdefault(task_id, set()).add(user_id)
