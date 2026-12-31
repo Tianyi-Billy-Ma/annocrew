@@ -5,6 +5,7 @@ FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541
 
 # annocrew from PyPI, or a wheel file put in this folder (ANNOCREW_PACKAGE in compose.yaml)
 ARG ANNOCREW=annocrew==0.2.0
+RUN apt-get update && apt-get install -y --no-install-recommends libexpat1 && rm -rf /var/lib/apt/lists/*  # for uWSGI
 RUN --mount=type=bind,target=/tmp/context cd /tmp/context \
     && pip install --no-cache-dir --root-user-action=ignore "$ANNOCREW" "label-studio[uwsgi]==1.23.2"
 RUN useradd --uid 1001 --create-home annocrew && install -d -o annocrew /data
