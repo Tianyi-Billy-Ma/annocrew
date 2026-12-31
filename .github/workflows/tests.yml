@@ -148,9 +148,9 @@ jobs:
       - name: Start, as deploy/README.md says
         run: |
           umask 077
-          printf 'ANNOCREW_DOMAIN=localhost\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=%s\n' \
+          printf 'ANNOCREW_DOMAIN=localhost\nANNOCREW_LISTEN=127.0.0.1\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=%s\n' \
             "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(ls annocrew-*.whl)" > .env
-          sudo ss -ltnp | grep -E ':(80|443) ' || true   # whatever holds the ports Caddy publishes
+          # some runners have a proxy of their own on 127.0.0.2:443, so Caddy listens on 127.0.0.1 only (ANNOCREW_LISTEN)
           docker compose up -d --build
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
           curl -skf -o /dev/null https://localhost/user/login/
@@ -202,9 +202,9 @@ jobs:
       - name: A team on annocrew 0.1.0
         run: |
           umask 077
-          printf 'ANNOCREW_DOMAIN=localhost\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=annocrew==0.1.0\n' \
+          printf 'ANNOCREW_DOMAIN=localhost\nANNOCREW_LISTEN=127.0.0.1\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=annocrew==0.1.0\n' \
             "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
-          sudo ss -ltnp | grep -E ':(80|443) ' || true   # whatever holds the ports Caddy publishes
+          # some runners have a proxy of their own on 127.0.0.2:443, so Caddy listens on 127.0.0.1 only (ANNOCREW_LISTEN)
           docker compose up -d --build
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
           docker compose exec -T app pip show annocrew | grep -x 'Version: 0.1.0'

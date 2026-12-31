@@ -48,10 +48,10 @@ services:
     restart: unless-stopped
     depends_on:
       - app
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
+    ports:  # on every address of the server, or only on ANNOCREW_LISTEN if .env sets it
+      - "${ANNOCREW_LISTEN:-}:80:80"
+      - "${ANNOCREW_LISTEN:-}:443:443"
+      - "${ANNOCREW_LISTEN:-}:443:443/udp"
     environment:
       ANNOCREW_DOMAIN: "${ANNOCREW_DOMAIN:?set ANNOCREW_DOMAIN in .env to the name people open, such as labels.example.org}"
     volumes:

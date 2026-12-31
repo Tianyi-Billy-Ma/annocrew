@@ -37,7 +37,7 @@ Nothing starts while any of the three settings is missing. Keep `.env` with your
 
 **Without a public DNS name**, for example on an intranet, add a line `tls internal` inside the block in `Caddyfile`. Caddy then signs the certificate itself, and browsers warn until people trust Caddy's root certificate.
 
-**What is reachable.** Only Caddy publishes ports (80 and 443). The app (uWSGI on port 8000) and PostgreSQL are reachable only by the other containers. Keep it that way.
+**What is reachable.** Only Caddy publishes ports (80 and 443), on every address of the server; to listen on one address only, add `ANNOCREW_LISTEN=<that address>` to `.env`. The app (uWSGI on port 8000) and PostgreSQL are reachable only by the other containers. Keep it that way.
 
 Caddy sends every request to the app, uploaded files included, and never reads the data volume itself, so every file goes through annocrew's isolation checks. If you put another proxy in front instead, do not let it serve `/data/` from disk.
 
@@ -101,7 +101,7 @@ To update PostgreSQL within version 17, change the tag in `compose.yaml`. A new 
 Every pull request starts these exact files. The only change is that the app installs the wheel built from the pull request instead of annocrew from PyPI. The [`deploy` and `upgrade` jobs](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/.github/workflows/tests.yml) then check:
 
 - Nothing starts without `.env`.
-- Only Caddy is reachable from outside.
+- Only Caddy is reachable from outside (CI sets `ANNOCREW_LISTEN=127.0.0.1`, because some GitHub runners hold 127.0.0.2:443).
 - The first-manager command works.
 - The browser walkthrough passes through HTTPS.
 - [`tests/proxy_check.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/tests/proxy_check.py) checks secure cookies, CSRF, redirects, absolute links, static files, the manager pages, the agreement CSV and the invite link. It also checks that no annotator or signed-out visitor can fetch another annotator's uploaded file, by any of about 40 paths or with forged proxy headers, through Caddy or directly from the app.
