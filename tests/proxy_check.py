@@ -75,8 +75,9 @@ class Client:
         conn.close()
         location = response.headers.get('Location')
         if location:  # a redirect must stay on this site and scheme
+            shown = target.split('?')[0][:60], location.split('?')[0][:80]  # no tokens in the log
             check(location.startswith(self.origin + '/') or (location.startswith('/') and not location.startswith('//')),
-                  f'redirect from {target[:60]} stays on {self.origin}: {location[:80]}')  # fmt: skip
+                  f'redirect from {shown[0]} stays on {self.origin}: {shown[1]}')  # fmt: skip
         return response
 
     def form(self, method, target, fields, headers=None):
@@ -118,9 +119,8 @@ def through_the_proxy(base):
     visitor = Client(base)
     page = visitor.request('GET', '/user/login/', headers=FORGED)
     check(page.status == 200 and b'evil.example' not in page.body, 'forged X-Forwarded-* headers do not reach the page')
-    hostname = re.search(rb'"hostname":\s*"([^"]*)"', page.body)
-    check(hostname is not None and hostname.group(1) == f'https://{host}'.encode(),
-          f'absolute links use https://{host} ({hostname and hostname.group(1)})')  # fmt: skip
+    links = set(re.findall(rb'(?:src|href)="(https?://[^/"]*)/(?:static|react-app|user)/', page.body))
+    check(links == {f'https://{host}'.encode()}, f'absolute links use https://{host} ({links})')
     check({'secure', 'httponly'} <= cookie_flags(page, 'csrftoken'), 'the CSRF cookie is Secure and HttpOnly')
     manager, response = sign_in(base, 'manager@example.com')
     check({'secure', 'httponly'} <= cookie_flags(response, 'sessionid'), 'the session cookie is Secure and HttpOnly')
@@ -137,7 +137,7 @@ def through_the_proxy(base):
     # static files and the front end
     projects = manager.request('GET', '/projects/')
     check(projects.status == 200 and b'Team: assign' in projects.body, 'manager: projects page with the annocrew button')
-    assets = re.findall(rb'(?:src|href)="(/(?:react-app|static)/[^"?#]+)', projects.body)
+    assets = re.findall(rb'(?:src|href)="(?:https://' + host.encode() + rb')?(/(?:react-app|static)/[^"?#]+)', projects.body)
     for asset in sorted(set(assets))[:6]:
         check(manager.request('GET', asset.decode()).status == 200, f'static file {asset.decode()}')
     check(bool(assets), 'the page links static files')
