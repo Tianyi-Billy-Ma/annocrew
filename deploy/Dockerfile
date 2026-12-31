@@ -1,10 +1,18 @@
-# Label Studio's own production image (uWSGI), plus annocrew. Both are Apache-2.0.
-FROM heartexlabs/label-studio:1.23.2@sha256:afcc516a22775a39d0d66f4c2ddc95d01be3e3d3862b21fcf4f9de34b4ad4e12
+# annocrew with label-studio 1.23.2 from PyPI, the release annocrew's tests run on, served by uWSGI, Label Studio's
+# own production server. (Label Studio's Docker image heartexlabs/label-studio:1.23.2 reports version 1.23.0,
+# so annocrew refuses to start on it.)
+FROM python:3.12.16-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
-# What pip installs: annocrew from PyPI, or a wheel file put in this folder (ANNOCREW_PACKAGE in compose.yaml).
-# --no-deps: the image already has label-studio 1.23.2, the release annocrew requires.
+# annocrew from PyPI, or a wheel file put in this folder (ANNOCREW_PACKAGE in compose.yaml)
 ARG ANNOCREW=annocrew==0.2.0
-RUN --mount=type=bind,target=/tmp/context cd /tmp/context && pip install --no-cache-dir --no-deps "$ANNOCREW"
+RUN --mount=type=bind,target=/tmp/context cd /tmp/context \
+    && pip install --no-cache-dir --root-user-action=ignore "$ANNOCREW" "label-studio[uwsgi]==1.23.2"
+RUN useradd --uid 1001 --create-home annocrew && install -d -o annocrew /data
+USER annocrew
+ENV DJANGO_SETTINGS_MODULE=annocrew.settings LABEL_STUDIO_BASE_DATA_DIR=/data PYTHONUNBUFFERED=1
 
-# Every Label Studio command in the image (migrations, uWSGI, the CLI) then runs with annocrew's settings
-ENV DJANGO_SETTINGS_MODULE=annocrew.settings
+# Apply database migrations, then serve on port 8000, which only the proxy reaches (uWSGI options as in
+# Label Studio's deploy/uwsgi.ini)
+CMD python -m django migrate --no-input \
+    && exec uwsgi --http :8000 --module label_studio.core.wsgi:application --master --processes 4 --need-app \
+       --die-on-term --enable-threads --lazy-apps --buffer-size 65535 --post-buffering 4096 --http-timeout 300

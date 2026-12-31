@@ -1,4 +1,4 @@
-# annocrew for a team: PostgreSQL, Label Studio's production server (uWSGI) and Caddy for HTTPS.
+# annocrew for a team: PostgreSQL, annocrew on Label Studio's production server (uWSGI), and Caddy for HTTPS.
 # Put the three settings below in a file named .env next to this one; nothing starts until they are set.
 # See README.md in this folder: first manager, backup, upgrade.
 name: annocrew
@@ -23,8 +23,7 @@ services:
       context: .
       args:
         ANNOCREW: ${ANNOCREW_PACKAGE:-annocrew==0.2.0}
-    restart: unless-stopped
-    command: label-studio-uwsgi  # runs the database migrations, then uWSGI on port 8000 (not published)
+    restart: unless-stopped  # applies the database migrations, then serves on port 8000 (not published)
     depends_on:
       db:
         condition: service_healthy
@@ -42,7 +41,7 @@ services:
       SESSION_COOKIE_SECURE: "1"
       CSRF_COOKIE_SECURE: "1"
     volumes:
-      - data:/label-studio/data  # uploads; only annocrew reads it
+      - data:/data  # uploaded files; only annocrew reads them
 
   proxy:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0

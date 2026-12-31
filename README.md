@@ -16,13 +16,22 @@ Status: early MVP. Read [Known gaps](https://github.com/Tianyi-Billy-Ma/annocrew
 
 ![The manager's agreement page: pairwise F1 for text spans, and percent agreement, Cohen's kappa and Krippendorff's alpha for choices](https://raw.githubusercontent.com/Tianyi-Billy-Ma/annocrew/main/docs/screenshots/6-manager-agreement.png)
 
-## Supported Label Studio version
+## Supported set-ups
 
 | Label Studio | Status |
 | --- | --- |
 | **1.23.2** (`pip install label-studio==1.23.2`) | **Supported.** Every pull request runs the full test suite against it, with the add-on on and off, plus an install of the built package and a browser walkthrough. annocrew's package requires exactly this release. |
-| Current `develop` | Tested daily in CI, with the override below. The job turns red when upstream breaks annocrew. |
+| Current `develop` | A scheduled CI job runs the suites against it daily, with the override below, and turns red when upstream breaks annocrew. GitHub may delay or skip scheduled runs. |
 | Anything else | annocrew refuses to start. |
+
+What every pull request tests, on label-studio 1.23.2:
+
+| | Tested |
+| --- | --- |
+| Database | SQLite, and PostgreSQL 17 (both full suites on each; requests at the same moment on PostgreSQL only, since SQLite allows one writer at a time). MySQL is not tested. |
+| Server | `annocrew start` on 127.0.0.1, and the [deployment example](https://github.com/Tianyi-Billy-Ma/annocrew/tree/main/deploy): uWSGI, Label Studio's own production server, behind Caddy ending HTTPS. Other servers and proxies are not tested. |
+| Organizations | One. Label Studio Community has one working organization (see [Known gaps](https://github.com/Tianyi-Billy-Ma/annocrew#known-gaps)). |
+| Upgrade | A team made with annocrew 0.1.0 keeps its assignments and roles on this version. |
 
 The one override: set `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1` to start on another release at your own risk (install annocrew next to it with `pip install --no-deps annocrew`). Even then annocrew checks at start-up that every hook it relies on exists, and that each function it wraps is defined by that class itself rather than inherited, and refuses to start if one is missing.
 
@@ -48,7 +57,11 @@ To see isolation, sign in as two annotators in two separate browser profiles, si
 
 `annocrew` takes the same arguments as the `label-studio` command (`annocrew start`, `annocrew user ...`, and so on). It only selects annocrew's settings (`DJANGO_SETTINGS_MODULE=annocrew.settings`). Running `label-studio` directly starts plain Label Studio **without** isolation. (With sentry-sdk 3, plain `label-studio` 1.23.2 starts only with `SENTRY_DSN=""`.)
 
-**For a real team**, do not use the demo users. Run behind HTTPS, and choose who can reach the server. `--internal-host 0.0.0.0` listens on every network interface. (Plain `label-studio start` listens on every interface by default.)
+**For a real team**, do not use the demo users or `annocrew start` on an open network: use the [deployment example](https://github.com/Tianyi-Billy-Ma/annocrew#deploy-for-a-team). `--internal-host 0.0.0.0` listens on every network interface, without HTTPS. (Plain `label-studio start` listens on every interface by default.)
+
+## Deploy for a team
+
+[`deploy/`](https://github.com/Tianyi-Billy-Ma/annocrew/tree/main/deploy) holds a Docker Compose set-up to copy: PostgreSQL, annocrew on uWSGI (Label Studio's own production server), and Caddy, which gets the HTTPS certificate by itself. It is three short files with pinned images, no demo users, and no default passwords; it refuses to start until you set them. Its [README](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/deploy/README.md) says how to start it, create the first manager, back up, restore and upgrade. CI starts exactly these files on every pull request and runs the browser walkthrough and the security checks through the proxy.
 
 ## Using it
 
@@ -174,7 +187,8 @@ These are things annotators can still see, things they cannot do, and things the
   - anything outside the Label Studio API, such as the Django admin, which is for staff only;
   - manager-set webhooks and exports, which carry everyone's work by design.
 - **Signed out right after signing in.** Rarely, submitting Label Studio's login form just as the page sends its analytics beacon, about two seconds after it loads, signs you straight out again (plain Label Studio too); sign in again, or set `COLLECT_ANALYTICS=false` to turn the beacon off.
-- **Untested setups.** Postgres, multiple organizations, and a production server or a reverse proxy in front of annocrew are untested. The tests and CI use SQLite, one organization and `annocrew start` with no proxy.
+- **One organization.** Label Studio Community 1.23.2 has one working organization: sign-up and invite links are checked against the first organization only ([`users/views.py`](https://github.com/HumanSignal/label-studio/blob/1.23.2/label_studio/users/views.py#L61-L64)), new users join the first one ([`users/functions/common.py`](https://github.com/HumanSignal/label-studio/blob/1.23.2/label_studio/users/functions/common.py#L64-L68), and `label-studio init` in [`server.py`](https://github.com/HumanSignal/label-studio/blob/1.23.2/label_studio/server.py#L172-L178)), and creating another one over the API is off unless `ALLOW_ORGANIZATION_CREATION` is set ([`organizations/api.py`](https://github.com/HumanSignal/label-studio/blob/1.23.2/label_studio/organizations/api.py#L80-L83)), which still lets nobody be invited into it. annocrew is tested with one organization only. Its pages show only the manager's own organization, but its roles are not per organization: a manager is a manager in every organization they belong to. Leave `ALLOW_ORGANIZATION_CREATION` off.
+- **Untested set-ups.** MySQL; servers and proxies other than `annocrew start` and the [deployment example](https://github.com/Tianyi-Billy-Ma/annocrew/tree/main/deploy) (uWSGI behind Caddy); serving under a subpath; more than one app server; requests at the same moment on SQLite.
 - **Upstream telemetry.** annocrew adds none; all of this comes from Label Studio 1.23.2.
   - With `COLLECT_ANALYTICS` on, which is the default, the login and sign-up pages load Google Analytics and a hidden `labelstud.io/track` iframe that loads more third-party trackers (Google, Facebook, LinkedIn, X, TikTok and others). The pages also send an analytics beacon, and the server sends usage logs of some requests to `tele.labelstud.io`. `COLLECT_ANALYTICS=false` turns all of this off.
   - `COLLECT_ANALYTICS=false` does not turn off the rest. The front end still sends error reports to Sentry; `FRONTEND_SENTRY_DSN=""` stops them. At start-up the server checks PyPI for a newer Label Studio; `LATEST_VERSION_CHECK=false` stops that. The login page's tips still make the server fetch a file from `raw.githubusercontent.com`, and no setting stops that.
@@ -199,13 +213,16 @@ pytest --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py  # an
 
 CI ([`.github/workflows/tests.yml`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/.github/workflows/tests.yml)) runs on every pull request:
 
-- both suites against label-studio 1.23.2;
+- both suites against label-studio 1.23.2, on SQLite and on PostgreSQL (set `DJANGO_DB=postgresql` and Label Studio's `POSTGRE_*` variables to run them there yourself); on PostgreSQL this includes [`tests/test_concurrency.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/tests/test_concurrency.py): two managers pressing **Evenly** at once, **Evenly** while assigning and unassigning by hand, two annotators taking and submitting a shared task at once, one annotator submitting twice at once, each request on its own database connection;
 - a build of the sdist and the wheel, checked with `twine check --strict`, then the wheel installed into a clean virtual environment outside the checkout, as the README's `pip install annocrew` would, on Python 3.10 and 3.13, checking the demo, that the server listens only on 127.0.0.1, and the manager pages;
 - a browser walkthrough in Chromium ([`browser/walkthrough.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/browser/walkthrough.py)): an annotator signs in, presses **Label All Tasks**, submits, moves on, updates an earlier annotation, reaches the end of the queue and filters by ID; then the manager's agreement page must match the numbers computed from the manager's export.
 
+- the [deployment example](https://github.com/Tianyi-Billy-Ma/annocrew/tree/main/deploy), started from its own files with the wheel built from the pull request: the walkthrough through HTTPS, and [`tests/proxy_check.py`](https://github.com/Tianyi-Billy-Ma/annocrew/blob/main/tests/proxy_check.py) through the proxy and straight against the app;
+- an upgrade of a team made with annocrew 0.1.0 in the deployment example to the pull request's build, then its backup and restore.
+
 To run the walkthrough yourself, start a fresh demo, then `pip install playwright && playwright install chromium` and `python browser/walkthrough.py`. It changes the demo data. (`BROWSER_CHANNEL=chrome` uses an installed Chrome instead of downloading Chromium.)
 
-A daily job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and fails when they fail. Its annocrew-off run leaves out `test_convert_annotation_to_draft`, because develop itself now refuses converting another user's submitted annotation (it still allows taking over their skip, which annocrew refuses; [upstream 4167560](https://github.com/HumanSignal/label-studio/commit/4167560d1f5dcf3e1119b003f12a4ca45b41778f)); the run against 1.23.2 keeps it.
+A daily scheduled job runs both suites against current upstream `develop`, with `ANNOCREW_ALLOW_UNTESTED_LABEL_STUDIO=1`, and fails when they fail. Its annocrew-off run leaves out `test_convert_annotation_to_draft`, because develop itself now refuses converting another user's submitted annotation (it still allows taking over their skip, which annocrew refuses; [upstream 4167560](https://github.com/HumanSignal/label-studio/commit/4167560d1f5dcf3e1119b003f12a4ca45b41778f)); the run against 1.23.2 keeps it.
 
 ## License
 

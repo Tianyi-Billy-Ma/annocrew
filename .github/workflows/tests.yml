@@ -210,7 +210,7 @@ jobs:
           docker compose exec -T app python -c 'import django; django.setup()
           from annocrew.models import Manager; from users.models import User
           Manager.objects.create(user=User.objects.get(email="annotator3@example.com"))'   # a role given on 0.1.0
-          docker compose exec -T app sh -c 'mkdir -p /label-studio/data/media/upload && echo kept > /label-studio/data/media/upload/backup-check.txt'
+          docker compose exec -T app sh -c 'mkdir -p /data/media/upload && echo kept > /data/media/upload/backup-check.txt'
           cat > snapshot.sh <<'EOF'
           docker compose exec -T app python -c 'import django; django.setup()
           from annocrew.models import Assignment, Manager
@@ -238,16 +238,16 @@ jobs:
       - name: Back up, wipe everything, restore, as deploy/README.md says
         run: |
           docker compose exec -T db pg_dump -U annocrew -Fc annocrew > annocrew-db.dump
-          docker compose exec -T app tar -C /label-studio/data -czf - . > annocrew-data.tar.gz
+          docker compose exec -T app tar -C /data -czf - . > annocrew-data.tar.gz
           docker compose down -v
           docker compose up -d --wait db
           docker compose exec -T db pg_restore -U annocrew -d annocrew --clean --if-exists < annocrew-db.dump
-          docker compose run --rm --no-deps -T --entrypoint tar app -C /label-studio/data -xzf - < annocrew-data.tar.gz
+          docker compose run --rm --no-deps -T --entrypoint tar app -C /data -xzf - < annocrew-data.tar.gz
           docker compose up -d
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
           sh snapshot.sh > restored.txt
           diff before.txt restored.txt
-          docker compose exec -T app cat /label-studio/data/media/upload/backup-check.txt | grep -qx kept
+          docker compose exec -T app cat /data/media/upload/backup-check.txt | grep -qx kept
       - if: failure()
         run: docker compose logs --tail 60
 
