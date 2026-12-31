@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release of annocrew gets security fixes. Until the first release, that is the `main` branch.
+Only the latest release of annocrew gets security fixes.
 
 ## Reporting a vulnerability
 

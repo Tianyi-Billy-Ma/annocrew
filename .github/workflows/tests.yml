@@ -28,7 +28,7 @@ jobs:
         run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py
 
   readme:
-    # The README install, from the built package (pip builds a wheel like this one from the GitHub URL): build the
+    # The README install, from the built package (PyPI serves a wheel built like this one): build the
     # sdist and the wheel (from the sdist), install the wheel into a clean venv outside the checkout, then the demo,
     # the server, a manager login and annocrew's pages
     if: github.event_name != 'schedule'
@@ -54,7 +54,7 @@ jobs:
           cd "$RUNNER_TEMP"
           python${{ matrix.python }} -m venv .venv
           . .venv/bin/activate
-          pip install -q "$GITHUB_WORKSPACE"/dist/annocrew-*.whl   # stands in for: pip install "git+https://github.com/Tianyi-Billy-Ma/annocrew.git"
+          pip install -q "$GITHUB_WORKSPACE"/dist/annocrew-*.whl   # stands in for: pip install annocrew
           pip show label-studio | grep -qx 'Version: 1.23.2'
           python -c 'import annocrew; print(annocrew.__file__); assert "site-packages" in annocrew.__file__'
       - name: Demo, server on 127.0.0.1 only, manager login
