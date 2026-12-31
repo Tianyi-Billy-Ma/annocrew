@@ -1,0 +1,65 @@
+# annocrew for a team: PostgreSQL, Label Studio's production server (uWSGI) and Caddy for HTTPS.
+# Put the three settings below in a file named .env next to this one; nothing starts until they are set.
+# See README.md in this folder: first manager, backup, upgrade.
+name: annocrew
+
+services:
+  db:
+    image: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: annocrew
+      POSTGRES_DB: annocrew
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env, for example to the output of openssl rand -hex 32}"
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U annocrew -d annocrew
+      interval: 5s
+      retries: 30
+
+  app:
+    build:
+      context: .
+      args:
+        ANNOCREW: ${ANNOCREW_PACKAGE:-annocrew==0.2.0}
+    restart: unless-stopped
+    command: label-studio-uwsgi  # runs the database migrations, then uWSGI on port 8000 (not published)
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DJANGO_DB: default
+      POSTGRE_HOST: db
+      POSTGRE_PORT: "5432"
+      POSTGRE_NAME: annocrew
+      POSTGRE_USER: annocrew
+      POSTGRE_PASSWORD: ${POSTGRES_PASSWORD}
+      SECRET_KEY: "${SECRET_KEY:?set SECRET_KEY in .env, for example to the output of openssl rand -hex 32}"
+      LABEL_STUDIO_HOST: https://${ANNOCREW_DOMAIN}
+      ALLOWED_HOSTS: ${ANNOCREW_DOMAIN}
+      CSRF_TRUSTED_ORIGINS: https://${ANNOCREW_DOMAIN}
+      SESSION_COOKIE_SECURE: "1"
+      CSRF_COOKIE_SECURE: "1"
+    volumes:
+      - data:/label-studio/data  # uploads; only annocrew reads it
+
+  proxy:
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ANNOCREW_DOMAIN: "${ANNOCREW_DOMAIN:?set ANNOCREW_DOMAIN in .env to the name people open, such as labels.example.org}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data  # certificates
+
+volumes:
+  db:
+  data:
+  caddy:

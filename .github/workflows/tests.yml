@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '23 6 * * *'  # daily, against upstream develop
+    - cron: '41 5 * * *'  # daily, against upstream develop
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,18 +13,32 @@ env:
 
 jobs:
   release:
-    # label-studio 1.23.2 from PyPI, the supported release
+    # label-studio 1.23.2 from PyPI, the supported release, on SQLite and on PostgreSQL; the add-on on, then off
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        db: [sqlite, postgresql]
+        addon: ["on", "off"]
+    services:
+      postgres:  # throwaway database for this job only (the sqlite runs leave it unused)
+        image: postgres:17.12-alpine3.25
+        env: {POSTGRES_HOST_AUTH_METHOD: trust}
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 30
+    env: {DJANGO_DB: "${{ matrix.db }}", POSTGRE_HOST: localhost, POSTGRE_USER: postgres}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with: {python-version: "3.12", enable-cache: true}
       - run: uv venv && uv pip install 'label-studio==1.23.2' -e '.[test]'
-      - name: Tests with annocrew on
+      - name: Tests with annocrew on (on PostgreSQL also the concurrent requests)
+        if: matrix.addon == 'on'
         run: uv run --no-sync pytest -p no:logging
       - name: Isolation tests with annocrew off (every leak test must fail)
+        if: matrix.addon == 'off'
         run: uv run --no-sync pytest -p no:logging --ds=tests.settings_off tests/test_isolation.py tests/test_setup.py
 
   readme:
