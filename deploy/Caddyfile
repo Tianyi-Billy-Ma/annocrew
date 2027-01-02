@@ -3,5 +3,10 @@
 # Everything goes to annocrew, so every file request passes annocrew's checks: Caddy never reads the data folder.
 {$ANNOCREW_DOMAIN} {
 	{$ANNOCREW_TLS}
-	reverse_proxy app:8000
+	reverse_proxy app:8000 {
+		transport http {
+			# uWSGI closes each connection after its response without saying so; a POST sent on a reused one gets a 502
+			keepalive off
+		}
+	}
 }
