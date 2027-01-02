@@ -96,7 +96,10 @@ def _change_assignments(request, project, annotators):
             return 'Annotators per task must be a whole number of at least 1.', 400
         made = assignment.distribute(project.tasks.all(), chosen, per_task)
         return f'Made {_plural(made, "assignment")} ({min(per_task, len(chosen))} of the ticked annotators per task).', 200
-    tasks = project.tasks.filter(id__in=request.POST.getlist('tasks'))
+    try:
+        tasks = project.tasks.filter(id__in=[int(t) for t in request.POST.getlist('tasks')])
+    except ValueError:
+        return 'Task ids must be whole numbers.', 400
     if action == 'assign':
         return f'Made {_plural(assignment.assign(tasks, chosen), "assignment")}.', 200
     if action == 'unassign':

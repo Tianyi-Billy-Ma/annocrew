@@ -120,8 +120,19 @@ def test_unassigning_keeps_the_work_out_of_every_count_and_says_so(world):
     assert world.ann_a_shared.__class__.objects.filter(id=world.ann_a_shared.id).exists()  # the work is kept
     assert agreement.project_report(world.project)[0]['overall'] == {}  # agreement no longer counts it...
     assert progress(world.project, [world.a])[0]['done'] == 1  # ...nor does progress (only t_a is left)
+    resp = m.post(url, {'action': 'unassign', 'tasks': [world.t_ab.id], 'annotators': [world.a.id]})
+    assert b'Removed 0 assignments.' in resp.content and b'submitted annotation' not in resp.content  # not again
     m.post(url, {'action': 'assign', 'tasks': [world.t_ab.id], 'annotators': [world.a.id]})
     assert agreement.project_report(world.project)[0]['overall']['n_tasks'] == 1  # reassigning brings it back
+
+
+def test_unassigning_counts_only_the_work_of_the_assignments_it_removes(world):
+    from annocrew.assignment import unassign
+
+    shared = world.project.tasks.filter(id=world.t_ab.id)
+    assert unassign(shared, [world.b]) == (1, 0)  # A's annotation there is not B's
+    assert unassign(shared, [world.a]) == (1, 1)
+    assert unassign(world.project.tasks.all(), [world.a, world.b]) == (2, 1)  # A on t_a, B on t_b; A's t_ab is gone
 
 
 def test_evenly_counts_only_ticked_annotators_toward_n(world):
@@ -139,6 +150,10 @@ def test_bad_form_input_is_refused_not_a_crash(world):
     url = f'/annocrew/projects/{world.project.id}/'
     resp = m.post(url, {'action': 'distribute', 'per_task': 'abc', 'annotators': [world.a.id]})
     assert resp.status_code == 400 and b'whole number' in resp.content
+    for action in ('assign', 'unassign'):
+        resp = m.post(url, {'action': action, 'tasks': [world.t_a.id, 'abc'], 'annotators': [world.a.id]})
+        assert resp.status_code == 400 and b'Task ids must be whole numbers' in resp.content
+    assert world.t_a.annocrew_assignments.filter(user=world.a).exists()
     for form in ({'role': 'manager'}, {'user': 'nobody', 'role': 'manager'}, {'user': 999999, 'role': 'manager'}):
         assert m.post('/annocrew/', form).status_code == 400
     resp = m.post(url, {'action': 'assign', 'tasks': [world.t_none.id], 'annotators': [world.manager.id]})

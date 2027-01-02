@@ -1,5 +1,6 @@
 # annocrew for a team: PostgreSQL, annocrew on Label Studio's production server (uWSGI), and Caddy for HTTPS.
 # Put the three settings below in a file named .env next to this one; nothing starts until they are set.
+# Your own changes go in compose.override.yaml, not here, so that upgrades do not conflict with them.
 # See README.md in this folder: first manager, backup, upgrade.
 name: annocrew
 
@@ -14,7 +15,7 @@ services:
     volumes:
       - db:/var/lib/postgresql/data
     healthcheck:
-      test: pg_isready -U annocrew -d annocrew
+      test: pg_isready -h 127.0.0.1 -U annocrew -d annocrew
       interval: 5s
       retries: 30
 
@@ -22,7 +23,7 @@ services:
     build:
       context: .
       args:
-        ANNOCREW: ${ANNOCREW_PACKAGE:-annocrew==0.2.0}
+        - ANNOCREW_PACKAGE  # only if .env sets it; otherwise the version in Dockerfile
     restart: unless-stopped  # applies the database migrations, then serves on port 8000 (not published)
     depends_on:
       db:
@@ -54,6 +55,7 @@ services:
       - "${ANNOCREW_LISTEN:-}:443:443/udp"
     environment:
       ANNOCREW_DOMAIN: "${ANNOCREW_DOMAIN:?set ANNOCREW_DOMAIN in .env to the name people open, such as labels.example.org}"
+      ANNOCREW_TLS: ${ANNOCREW_TLS:-}  # a line for Caddyfile, such as: tls internal
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy:/data  # certificates

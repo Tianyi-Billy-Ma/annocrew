@@ -3,6 +3,7 @@ time, hides. Runs on PostgreSQL (CI); on SQLite it is skipped."""
 
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from django.conf import settings as django_settings
@@ -115,23 +116,79 @@ def test_two_managers_press_evenly_at_once(world, n1, n2):
 
 
 def test_evenly_while_assigning_and_unassigning_by_hand(world):
-    m1, m2 = client_for(world.manager, 'session'), client_for(world.manager2, 'session')
+    from annocrew.assignment import assign
+
+    # a test client is not thread-safe: one for each request
+    m1, m2, m3 = (client_for(u, 'session') for u in (world.manager, world.manager2, world.manager2))
     for _ in range(ROUNDS):
         project = new_project(world, 30)
         tasks = list(project.tasks.values_list('id', flat=True))
+        assign(project.tasks.filter(id__in=tasks[:15]), [world.a])
         url = f'/annocrew/projects/{project.id}/'
         by_hand = {'tasks': tasks, 'annotators': [world.a.id]}
         results = at_once(
             evenly(m1, project, world.annotators, 2),
             lambda: m2.post(url, {**by_hand, 'action': 'assign'}),
-            lambda: m2.post(url, {**by_hand, 'action': 'unassign'}),
+            lambda: m3.post(url, {**by_hand, 'action': 'unassign'}),
         )
         assert statuses(results) == [200, 200, 200], results
         no_duplicates()
-        # Evenly saw A on a task or not, but never left a task short of 2 of the ticked, nor gave it a third
-        # besides A from a hand assignment
-        counts = per_task(project, [world.b, world.c, world.d])
-        assert all(c <= 2 for c in counts.values()), counts
+        # By hand puts A on every task or on none. So if A is on some, Evenly ran last, and every task has its 2
+        if len(set(per_task(project, [world.a]).values())) > 1:
+            counts = per_task(project, world.annotators)
+            assert set(counts.values()) == {2}, counts
+
+
+def waits_for_us(future):
+    """True once the other connection waits for a lock this one holds; False if it finishes without waiting."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        for _ in range(3000):  # 30 seconds
+            cursor.execute('SELECT 1 FROM pg_locks WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))')
+            if cursor.fetchone():
+                return True
+            if future.done():
+                return False
+            threading.Event().wait(0.01)
+    pytest.fail('the other connection neither finished nor waited for a lock')
+
+
+@pytest.mark.parametrize('first, second, changed, a_has', [
+    ('assign', 'unassign', 2, 0), ('unassign', 'assign', 2, 2), ('assign', 'assign', 0, 2),
+    ('evenly', 'unassign', 2, 0), ('evenly', 'evenly', 0, 2),
+])  # fmt: skip
+def test_a_change_waits_for_the_one_before_it(world, first, second, changed, a_has):
+    """The first change is made but not committed while the second runs: the second must wait and then see all of
+    it. Does not depend on timing: if the second takes no lock, it always misses what the first did."""
+    from django.db import connections, transaction
+
+    from annocrew.assignment import assign, distribute, unassign
+    from annocrew.models import Assignment
+
+    project = new_project(world, 2)
+    assign(project.tasks.filter(id=project.tasks.earliest('id').id), [world.a])  # A has one of the two tasks
+    changes = {
+        'assign': lambda: assign(project.tasks.all(), [world.a]),
+        'unassign': lambda: unassign(project.tasks.all(), [world.a])[0],
+        'evenly': lambda: distribute(project.tasks.all(), [world.a, world.b, world.c], 2),  # gives A the other task
+    }
+
+    def run_second():
+        try:
+            return changes[second]()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(1) as pool:
+        with transaction.atomic():
+            changes[first]()
+            future = pool.submit(run_second)
+            waited = waits_for_us(future)
+        result = future.result()
+    # A ends on both tasks or on neither, never on one, and the second reports what it really changed
+    assert (Assignment.objects.filter(task__project=project, user=world.a).count(), result) == (a_has, changed)
+    assert waited
 
 
 def test_two_annotators_take_and_submit_the_shared_task_at_once(world):

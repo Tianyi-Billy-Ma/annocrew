@@ -22,12 +22,17 @@ def assign(tasks, users):
     return len(new)
 
 
+@transaction.atomic
 def unassign(tasks, users):
-    """Returns (assignments removed, submitted annotations by those users on those tasks, which stay)."""
+    """Returns (assignments removed, submitted annotations of those assignments, which stay)."""
     from tasks.models import Annotation
 
-    kept = Annotation.objects.filter(task__in=tasks, completed_by__in=users, was_cancelled=False).count()
-    removed, _ = Assignment.objects.filter(task__in=tasks, user__in=users).delete()
+    going = Assignment.objects.filter(task__in=_locked(tasks), user__in=users)
+    kept = Annotation.objects.filter(
+        task__annocrew_assignments__in=going, task__annocrew_assignments__user_id=F('completed_by_id'),
+        was_cancelled=False,
+    ).count()  # fmt: skip
+    removed, _ = going.delete()
     return removed, kept
 
 

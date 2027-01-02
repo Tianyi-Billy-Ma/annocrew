@@ -196,14 +196,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - name: Build the wheel into deploy/
-        working-directory: .
-        run: pip install -q build && python -m build --wheel --outdir deploy/
       - name: A team on annocrew 0.1.0
         run: |
           umask 077
-          printf 'ANNOCREW_DOMAIN=localhost\nANNOCREW_LISTEN=127.0.0.1\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_PACKAGE=annocrew==0.1.0\n' \
+          printf 'ANNOCREW_DOMAIN=localhost\nANNOCREW_LISTEN=127.0.0.1\nPOSTGRES_PASSWORD=%s\nSECRET_KEY=%s\nANNOCREW_TLS="tls internal"\nANNOCREW_PACKAGE=annocrew==0.1.0\n' \
             "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+          printf 'services:\n  app:\n    environment:\n      COLLECT_ANALYTICS: "false"\n' > compose.override.yaml
           # some runners have a proxy of their own on 127.0.0.2:443, so Caddy listens on 127.0.0.1 only (ANNOCREW_LISTEN)
           docker compose up -d --build
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
@@ -221,12 +219,17 @@ jobs:
           EOF
           sh snapshot.sh > before.txt
           grep -c example.com before.txt && grep -q annotator3 before.txt
+      - name: Build the wheel into deploy/
+        working-directory: .
+        run: pip install -q build && python -m build --wheel --outdir deploy/
       - name: Upgrade to this pull request, as deploy/README.md says
         run: |
+          git diff --exit-code   # the settings above changed no file of the release, so git checkout cannot conflict
           sed -i "s/^ANNOCREW_PACKAGE=.*/ANNOCREW_PACKAGE=$(ls annocrew-*.whl)/" .env   # stands in for the new version
           docker compose up -d --build
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
           docker compose exec -T app pip show annocrew | grep -x 'Version: 0.2.0'
+          docker compose exec -T app printenv COLLECT_ANALYTICS | grep -qx false
           sh snapshot.sh > after.txt
           diff before.txt after.txt
           for who in annotator3:200 annotator1:403; do
@@ -239,11 +242,22 @@ jobs:
           done
       - name: Back up, wipe everything, restore, as deploy/README.md says
         run: |
+          umask 077   # only you can read the files
+          docker compose stop app   # so that the two files match
           docker compose exec -T db pg_dump -U annocrew -Fc annocrew > annocrew-db.dump
-          docker compose exec -T app tar -C /data -czf - . > annocrew-data.tar.gz
+          docker compose run --rm --no-deps -T --entrypoint tar app -C /data -czf - . > annocrew-data.tar.gz
+          docker compose start app
+          { docker compose exec -T db pg_restore -f /dev/null < annocrew-db.dump && tar -tzf annocrew-data.tar.gz > /dev/null && echo 'backup OK'
+          } | grep -x 'backup OK'   # bash -e ignores a failure before &&
+          if head -c -100 annocrew-db.dump | docker compose exec -T db pg_restore -f /dev/null; then echo 'the check accepts a cut-off dump'; exit 1; fi
+          test "$(stat -c %a annocrew-db.dump annocrew-data.tar.gz | sort -u)" = 600
+          # git ignores the settings and the backup, and a build is sent the wheel and nothing else
+          for f in .env compose.override.yaml annocrew-db.dump annocrew-data.tar.gz; do git check-ignore "$f"; done
+          printf 'FROM annocrew-app\nCOPY . /context\n' | docker build -q -t context -f - .
+          test "$(docker run --rm --entrypoint ls context -A /context)" = "$(ls annocrew-*.whl)"
           docker compose down -v
           docker compose up -d --wait db
-          docker compose exec -T db pg_restore -U annocrew -d annocrew --clean --if-exists < annocrew-db.dump
+          docker compose exec -T db pg_restore -U annocrew -d annocrew --clean --if-exists --single-transaction < annocrew-db.dump
           docker compose run --rm --no-deps -T --entrypoint tar app -C /data -xzf - < annocrew-data.tar.gz
           docker compose up -d
           for i in $(seq 90); do curl -skf -o /dev/null https://localhost/user/login/ && break; sleep 2; done
