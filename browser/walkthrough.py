@@ -1,7 +1,7 @@
 """The README walkthrough in a real browser, on a running demo (`annocrew demo`, then `annocrew start`).
 
     pip install playwright && playwright install chromium
-    python browser/walkthrough.py [http://localhost:8080]
+    python browser/walkthrough.py [http://localhost:8080]   # or the HTTPS address of deploy/ (self-signed is fine)
 
 An annotator signs in, presses Label All Tasks, submits, moves on, updates an earlier annotation,
 reaches the end of the queue and filters by ID; then the manager's agreement page must show the
@@ -22,7 +22,7 @@ SUBMIT = 'button[aria-label="Submit current annotation"]'
 
 
 def sign_in(browser, email):
-    page = browser.new_context(viewport={'width': 1400, 'height': 900}).new_page()
+    page = browser.new_context(viewport={'width': 1400, 'height': 900}, ignore_https_errors=True).new_page()
     finished = []
     page.on('requestfinished', lambda r: finished.append(r.url))
     # Label Studio sets the session cookie again on every response, from the cookie the request carried. The login

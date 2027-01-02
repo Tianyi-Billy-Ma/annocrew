@@ -1,0 +1,3 @@
+# The build needs only a wheel, if there is one: never send .env or backups to it
+*
+!*.whl

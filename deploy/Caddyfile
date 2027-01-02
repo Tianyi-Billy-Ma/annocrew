@@ -1,0 +1,12 @@
+# Caddy gets and renews the HTTPS certificate for ANNOCREW_DOMAIN by itself, redirects http:// to https://,
+# and sets X-Forwarded-For/-Proto/-Host itself, replacing any a client sends.
+# Everything goes to annocrew, so every file request passes annocrew's checks: Caddy never reads the data folder.
+{$ANNOCREW_DOMAIN} {
+	{$ANNOCREW_TLS}
+	reverse_proxy app:8000 {
+		transport http {
+			# uWSGI closes each connection after its response without saying so; a POST sent on a reused one gets a 502
+			keepalive off
+		}
+	}
+}

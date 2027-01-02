@@ -78,3 +78,10 @@ def test_python_range_is_the_tested_one():
 
     project = tomllib.loads((Path(__file__).parents[1] / 'pyproject.toml').read_text())['project']
     assert project['requires-python'] == '>=3.10,<3.14'
+
+
+def test_tables_match_the_0_1_0_migration(db):
+    """0.1.0's migration still describes annocrew's tables, so a 0.1.0 database opens unchanged."""
+    from django.core.management import call_command
+
+    call_command('makemigrations', 'annocrew', '--check', '--dry-run', verbosity=0)
